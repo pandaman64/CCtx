@@ -1,3 +1,5 @@
+module
+
 import Cctx.Basic
 import Cctx.Elab
 
@@ -5,21 +7,21 @@ import Cctx.Elab
 
 namespace Cctx.Tests
 
-def assertEq {α} [BEq α] [ToString α] (label : String) (got expected : α) : IO Unit := do
+private def assertEq {α} [BEq α] [ToString α] (label : String) (got expected : α) : IO Unit := do
   if got == expected then
     IO.println s!"ok  {label}"
   else
     throw <| IO.userError s!"FAIL {label}: got {got}, expected {expected}"
 
-inductive Tree where
+private inductive Tree where
   | leaf : Nat → Tree
   | bin  : Tree → Tree → Tree
   deriving BEq, Repr
 
-instance : ToString Tree where
+private instance : ToString Tree where
   toString t := toString (repr t)
 
-def run : IO Unit := do
+public def run : IO Unit := do
   IO.println "start"
   assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
   assertEq "cons" ((cctx xs => 1 :: xs) ++. [2, 3]) [1, 2, 3]

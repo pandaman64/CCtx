@@ -1,5 +1,7 @@
-import Cctx.Basic
-import Lean
+module
+
+public import Cctx.Basic
+public meta import Lean
 
 /-!
 Term elaborator for constructor-context syntax `cctx hole => body`.
@@ -10,6 +12,8 @@ may be arbitrary terms. Elaborates to `CCtx.empty`, `CCtx.mkN`, and `CCtx.compos
 -/
 
 open Lean Meta Elab Term
+
+meta section
 
 private partial def countFVar (fvarId : FVarId) (e : Expr) : Nat :=
   match e with
@@ -141,7 +145,7 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
 syntax (name := CCtx.cctxTerm) "cctx " ident " => " term : term
 
 @[term_elab CCtx.cctxTerm]
-def elabCCtxTerm : TermElab := fun stx expectedType? => do
+public def elabCCtxTerm : TermElab := fun stx expectedType? => do
   -- stx is: cctx <ident> => <term>
   --
   -- Dot constructors (`.bin`) postpone until the expected type is known

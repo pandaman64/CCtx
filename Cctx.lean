@@ -1,4 +1,6 @@
+module
+
 -- This module serves as the root of the `Cctx` library.
-import Cctx.Basic
-import Cctx.Elab
-import Cctx.Lemmas
+public import Cctx.Basic
+public import Cctx.Elab
+public import Cctx.Lemmas

@@ -1,4 +1,6 @@
+module
+
 import Cctx.Test
 
-def main : IO Unit :=
+public def main : IO Unit :=
   Cctx.Tests.run

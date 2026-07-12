@@ -93,12 +93,6 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void) {
     return lean_box(0);
 }
 
-LEAN_EXPORT size_t lean_cctx_field_addr(b_lean_obj_arg x, size_t i) {
-    lean_cctx_assert(lean_is_ctor(x));
-    lean_cctx_assert(i < lean_ctor_num_objs(x));
-    return (size_t)(uintptr_t)(lean_ctor_obj_cptr(x) + i);
-}
-
 /*
  * Build an N-field ctor with hole at holeIdx; xs[0..N-2] are non-hole fields
  * in ascending index order. Consumes the xs entries (moved into the ctor).

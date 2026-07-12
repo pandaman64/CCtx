@@ -7,7 +7,6 @@
 LEAN_EXPORT void lean_initialize_cctx(void);
 
 LEAN_EXPORT lean_object * lean_cctx_empty(void);
-LEAN_EXPORT size_t lean_cctx_field_addr(b_lean_obj_arg x, size_t i);
 
 /*
  * mkN: allocate an N-field constructor context directly.
