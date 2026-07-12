@@ -6,6 +6,10 @@ Exclusive contexts update the hole in place; shared contexts are path-copied.
 
 Contexts are built with `mk1`…`mk8`, which allocate the constructor in C.
 Lean never constructs a value containing a hole marker.
+
+**Unique linear chain:** constructors on the path from `res` to the hole must
+stay exclusively owned through `res` (siblings may be shared). The exclusive
+fast path relies on this; see the spine invariant comment in `lean_cctx.c`.
 -/
 
 /-- Constructor context with result type `α` and hole type `β`. -/
@@ -16,7 +20,7 @@ abbrev Ctx (α : Type u) := CCtx α α
 
 namespace CCtx
 
-/-- Empty context (`ctx hole`). -/
+/-- Empty context (`cctx hole => hole`). -/
 @[extern "lean_cctx_empty"]
 unsafe opaque empty {α : Type u} : CCtx α α
 
@@ -35,7 +39,7 @@ Each `mkN` allocates an `N`-field constructor of the given `tag`, with a hole at
 field-index order**.
 
 Example (List.cons = tag 1, hole at tail = 1):
-`mk2 1 head 1` ≋ `ctx (head :: hole)`.
+`mk2 1 head 1` ≋ `cctx hole => head :: hole`.
 -/
 
 @[extern "lean_cctx_mk1"]

@@ -18,6 +18,14 @@
  *
  * Hole sentinel lives only inside C-allocated ctors; Lean never constructs
  * values containing it.
+ *
+ * Spine invariant (Leijen & Lorenzen "unique linear chain"): constructors
+ * along the path from `res` to the hole are owned solely through `res` and
+ * must not be aliased elsewhere. Exclusive apply/compose only test
+ * lean_is_exclusive(res); mid-spine sharing would make the weak hole
+ * pointer and in-place update unsound. Non-path (sibling) fields may be
+ * shared freely. Keep mkN / compose establishing this chain, and never
+ * expose path nodes as ordinary Lean values.
  */
 
 static lean_object * g_cctx_hole = NULL;

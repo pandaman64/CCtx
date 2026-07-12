@@ -19,6 +19,11 @@ import Cctx
 opaque CCtx (α : Type u) (β : Type v) : Type (max u v)
 abbrev Ctx (α : Type u) := CCtx α α
 
+-- Intuitive facade (term elaborator): hole appears exactly once;
+-- path to the hole must be constructor applications.
+cctx xs => x :: y :: xs
+cctx t  => .bin (.bin t t') t''
+
 -- Build contexts in C (no Lean-side hole object)
 CCtx.empty : CCtx α α
 CCtx.mk1 tag holeIdx
@@ -27,10 +32,6 @@ CCtx.mk3 tag x0 x1 holeIdx
 -- … through mk8
 CCtx.apply / (++.)               -- plug value into hole; consumes context
 CCtx.compose                     -- concatenate contexts; consumes both
-
--- List MVP helpers
-CCtx.consHole (x : α) : Ctx (List α)  -- mk2 listConsTag x 1
-List.mapTd xs f
 ```
 
 Non-hole arguments to `mkN` are the remaining fields in **ascending index order**.
@@ -41,7 +42,7 @@ unsafe def mapTd (xs : List α) (f : α → β) : List β :=
   let rec go : List α → Ctx (List β) → List β
     | [], acc => acc ++. []
     | x :: xs, acc =>
-      go xs (CCtx.compose acc (CCtx.mk2 1 (f x) 1))
+      go xs (CCtx.compose acc (cctx ys => f x :: ys))
   go xs CCtx.empty
 ```
 
@@ -89,6 +90,5 @@ to an exe that embeds the Lean frontend); it does **not** fix `#eval` of your FF
 
 ## Future work
 
-- `ctx (e[hole])` elaborator macro → selects `mkN` / `compose`
 - Optional compose-handle reuse
 - Proof-oriented models in a separate module

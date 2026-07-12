@@ -1,5 +1,5 @@
 import Cctx.Basic
-import Cctx.List
+import Cctx.Elab
 
 /-! Correctness tests for first-class constructor contexts. -/
 
@@ -16,39 +16,31 @@ inductive Tree where
   | bin  : Tree → Tree → Tree
   deriving BEq, Repr
 
-/-- `Tree.bin` constructor tag. -/
-def treeBinTag : UInt8 := 1
-
 instance : ToString Tree where
   toString t := toString (repr t)
 
 unsafe def run : IO Unit := do
   IO.println "start"
-  assertEq "empty ++. list" (CCtx.empty ++. [1, 2]) [1, 2]
-  assertEq "mk2 cons ++. nil"
-    ((CCtx.mk2 (β := List Nat) CCtx.listConsTag (1 : Nat) 1) ++. ([] : List Nat)) [1]
-  assertEq "compose two cons"
-    (CCtx.compose
-      (CCtx.mk2 (β := List Nat) CCtx.listConsTag (1 : Nat) 1)
-      (CCtx.mk2 (β := List Nat) CCtx.listConsTag (2 : Nat) 1) ++. ([] : List Nat))
-    [1, 2]
-  assertEq "consHole" (CCtx.consHole 7 ++. [8, 9]) [7, 8, 9]
-  assertEq "empty ++ consHole"
-    (CCtx.compose CCtx.empty (CCtx.consHole 1) ++. ([] : List Nat)) [1]
-  assertEq "consHole ++ empty"
-    (CCtx.compose (CCtx.consHole 1) CCtx.empty ++. ([] : List Nat)) [1]
-  assertEq "mapTd" (List.mapTd [1, 2, 3] (· + 1)) [2, 3, 4]
-  assertEq "mapTd empty" (List.mapTd ([] : List Nat) (· + 1)) []
-  assertEq "mapTd id" (List.mapTd [10, 20, 30] id) [10, 20, 30]
+  assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
+  assertEq "cons" ((cctx xs => 1 :: xs) ++. [2, 3]) [1, 2, 3]
+  assertEq "nested cons"
+    ((cctx xs => 1 :: 2 :: xs) ++. []) [1, 2]
+  assertEq "compose via nested"
+    ((cctx xs => 7 :: xs) ++. [8, 9]) [7, 8, 9]
+  assertEq "empty compose left"
+    (CCtx.compose (cctx xs => xs) (cctx ys => 1 :: ys) ++. []) [1]
+  assertEq "empty compose right"
+    (CCtx.compose (cctx xs => 1 :: xs) (cctx ys => ys) ++. []) [1]
   assertEq "tree hole left"
-    ((CCtx.mk2 (β := Tree) treeBinTag (Tree.leaf 3) 0) ++. (Tree.leaf 1))
+    ((cctx t => .bin t (Tree.leaf 3)) ++. Tree.leaf 1)
     (Tree.bin (Tree.leaf 1) (Tree.leaf 3))
-  assertEq "share apply consHole"
-    (CCtx.testShareApply (CCtx.consHole 1) [2, 3]) [1, 2, 3]
+  assertEq "tree nested"
+    ((cctx t => .bin (.bin t (.leaf 2)) (.leaf 3)) ++. .leaf 1)
+    (Tree.bin (.bin (.leaf 1) (.leaf 2)) (.leaf 3))
+  assertEq "share apply cons"
+    (CCtx.testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
   assertEq "share apply compose"
-    (CCtx.testShareApply
-      (CCtx.compose (CCtx.consHole 1) (CCtx.consHole 2)) ([] : List Nat))
-    [1, 2]
+    (CCtx.testShareApply (cctx xs => 1 :: 2 :: xs) []) [1, 2]
   IO.println "all tests passed"
 
 end Cctx.Tests
