@@ -45,7 +45,7 @@ private def getCCtxTypes (expectedType? : Option Expr) : TermElabM (Expr × Expr
   return (α, β)
 
 private def mkMkN (cidx : Nat) (nonHoles : Array Expr) (holeIdx : Nat)
-    (resultTy : Expr) (holeFieldTy : Expr) : MetaM Expr := do
+    (resultTy : Expr) (holeFieldTy : Expr) (f : Expr) : MetaM Expr := do
   let n := nonHoles.size + 1
   if n == 0 || n > 8 then
     throwError "constructor contexts support 1–8 fields, got {n}"
@@ -54,42 +54,52 @@ private def mkMkN (cidx : Nat) (nonHoles : Array Expr) (holeIdx : Nat)
   let tys ← nonHoles.mapM inferType
   match n with
   | 1 =>
-    mkAppOptM ``CCtx.mk1 #[some resultTy, some holeFieldTy, some tag, some holeIdxE]
+    mkAppOptM ``CCtx.mk1 #[some resultTy, some holeFieldTy, some tag, some holeIdxE, some f]
   | 2 =>
     mkAppOptM ``CCtx.mk2
-      #[some tys[0]!, some resultTy, some holeFieldTy, some tag, some nonHoles[0]!, some holeIdxE]
+      #[some tys[0]!, some resultTy, some holeFieldTy, some tag, some nonHoles[0]!, some holeIdxE,
+        some f]
   | 3 =>
     mkAppOptM ``CCtx.mk3
       #[some tys[0]!, some tys[1]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some holeIdxE]
+        some tag, some nonHoles[0]!, some nonHoles[1]!, some holeIdxE, some f]
   | 4 =>
     mkAppOptM ``CCtx.mk4
       #[some tys[0]!, some tys[1]!, some tys[2]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some holeIdxE]
+        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some holeIdxE, some f]
   | 5 =>
     mkAppOptM ``CCtx.mk5
       #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some resultTy, some holeFieldTy,
         some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some holeIdxE]
+        some holeIdxE, some f]
   | 6 =>
     mkAppOptM ``CCtx.mk6
       #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!,
         some resultTy, some holeFieldTy,
         some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some holeIdxE]
+        some nonHoles[4]!, some holeIdxE, some f]
   | 7 =>
     mkAppOptM ``CCtx.mk7
       #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!, some tys[5]!,
         some resultTy, some holeFieldTy,
         some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some nonHoles[5]!, some holeIdxE]
+        some nonHoles[4]!, some nonHoles[5]!, some holeIdxE, some f]
   | 8 =>
     mkAppOptM ``CCtx.mk8
       #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!, some tys[5]!,
         some tys[6]!, some resultTy, some holeFieldTy,
         some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some nonHoles[5]!, some nonHoles[6]!, some holeIdxE]
+        some nonHoles[4]!, some nonHoles[5]!, some nonHoles[6]!, some holeIdxE, some f]
   | _ => unreachable!
+
+/-- Frame denotation: `fun holeVal => Ctor(... holeVal ...)` at `holeIdx`. -/
+private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
+    (holeFieldTy : Expr) : MetaM Expr := do
+  withLocalDeclD `hole holeFieldTy fun holeVal => do
+    let args := e.getAppArgs
+    let args := args.set! (ctor.numParams + holeIdx) holeVal
+    let body := mkAppN e.getAppFn args
+    mkLambdaFVars #[holeVal] body
 
 /--
 Peel a constructor spine from `e` down to `hole`, emitting `empty` / `mkN` /
@@ -118,7 +128,8 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
     let inner ← buildCtxFromExpr hole holeField
-    let frame ← mkMkN ctor.cidx nonHoles idx resultTy holeFieldTy
+    let f ← mkFrameDenotation e ctor idx holeFieldTy
+    let frame ← mkMkN ctor.cidx nonHoles idx resultTy holeFieldTy f
     -- `empty` composed on the right is a no-op at runtime, but avoid clutter.
     if (← whnf inner).isAppOf ``CCtx.empty then
       return frame

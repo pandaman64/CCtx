@@ -1,4 +1,4 @@
 import Cctx.Test
 
-unsafe def main : IO Unit :=
+def main : IO Unit :=
   Cctx.Tests.run

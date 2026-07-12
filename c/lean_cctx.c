@@ -126,50 +126,61 @@ static lean_object * lean_cctx_mk_n(uint8_t tag, unsigned n,
     return lean_cctx_mk_handle(res, hole, &path1, 1);
 }
 
-LEAN_EXPORT lean_object * lean_cctx_mk1(uint8_t tag, size_t holeIdx) {
+LEAN_EXPORT lean_object * lean_cctx_mk1(uint8_t tag, size_t holeIdx, lean_object * f) {
+    lean_dec(f);
     return lean_cctx_mk_n(tag, 1, NULL, holeIdx);
 }
 
-LEAN_EXPORT lean_object * lean_cctx_mk2(uint8_t tag, lean_object * x0, size_t holeIdx) {
+LEAN_EXPORT lean_object * lean_cctx_mk2(uint8_t tag, lean_object * x0, size_t holeIdx,
+                                        lean_object * f) {
+    lean_dec(f);
     lean_object * xs[1] = { x0 };
     return lean_cctx_mk_n(tag, 2, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk3(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        size_t holeIdx) {
+                                        size_t holeIdx, lean_object * f) {
+    lean_dec(f);
     lean_object * xs[2] = { x0, x1 };
     return lean_cctx_mk_n(tag, 3, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk4(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, size_t holeIdx) {
+                                        lean_object * x2, size_t holeIdx, lean_object * f) {
+    lean_dec(f);
     lean_object * xs[3] = { x0, x1, x2 };
     return lean_cctx_mk_n(tag, 4, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk5(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, lean_object * x3, size_t holeIdx) {
+                                        lean_object * x2, lean_object * x3, size_t holeIdx,
+                                        lean_object * f) {
+    lean_dec(f);
     lean_object * xs[4] = { x0, x1, x2, x3 };
     return lean_cctx_mk_n(tag, 5, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk6(uint8_t tag, lean_object * x0, lean_object * x1,
                                         lean_object * x2, lean_object * x3, lean_object * x4,
-                                        size_t holeIdx) {
+                                        size_t holeIdx, lean_object * f) {
+    lean_dec(f);
     lean_object * xs[5] = { x0, x1, x2, x3, x4 };
     return lean_cctx_mk_n(tag, 6, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk7(uint8_t tag, lean_object * x0, lean_object * x1,
                                         lean_object * x2, lean_object * x3, lean_object * x4,
-                                        lean_object * x5, size_t holeIdx) {
+                                        lean_object * x5, size_t holeIdx, lean_object * f) {
+    lean_dec(f);
     lean_object * xs[6] = { x0, x1, x2, x3, x4, x5 };
     return lean_cctx_mk_n(tag, 7, xs, holeIdx);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_mk8(uint8_t tag, lean_object * x0, lean_object * x1,
                                         lean_object * x2, lean_object * x3, lean_object * x4,
-                                        lean_object * x5, lean_object * x6, size_t holeIdx) {
+                                        lean_object * x5, lean_object * x6, size_t holeIdx,
+                                        lean_object * f) {
+    lean_dec(f);
     lean_object * xs[7] = { x0, x1, x2, x3, x4, x5, x6 };
     return lean_cctx_mk_n(tag, 8, xs, holeIdx);
 }

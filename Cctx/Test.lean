@@ -19,7 +19,7 @@ inductive Tree where
 instance : ToString Tree where
   toString t := toString (repr t)
 
-unsafe def run : IO Unit := do
+def run : IO Unit := do
   IO.println "start"
   assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
   assertEq "cons" ((cctx xs => 1 :: xs) ++. [2, 3]) [1, 2, 3]

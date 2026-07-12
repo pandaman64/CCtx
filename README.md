@@ -1,8 +1,23 @@
 # Cctx
 
-First-class constructor contexts for Lean 4 (from *Tail Recursion Modulo Context*, Leijen & Lorenzen, POPL'23), implemented as a user library: opaque Lean API + C FFI. No Lean runtime modifications.
+First-class constructor contexts for Lean 4 (from *Tail Recursion Modulo Context*, Leijen & Lorenzen, POPL'23), implemented as a user library: Lean logical model + C FFI. No Lean runtime modifications.
 
-## Semantics
+## Logical model
+
+Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β` is a structure whose field is a function `β → α`. The constructor is private.
+
+| Operation | Logic | Runtime |
+|-----------|--------|---------|
+| `empty` | `id` | `lean_box(0)` |
+| `apply` / `++.` | function application | in-place fill or path-copy |
+| `compose` | `∘` | concatenate Minamide handles |
+| `mkN … f` | `⟨f⟩` (`toFun = f`) | discard `f`, allocate ctor handle |
+
+`cctx` elaborates to `mkN`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. The kernel uses the Lean bodies; compiled code uses C (which ignores `f`).
+
+Trust boundary: `f` must match `tag`/fields (unchecked). Wrong `f` makes proofs diverge from runtime, same class of bug as a wrong `Array` extern.
+
+## Runtime semantics
 
 | Situation | Behavior |
 |-----------|----------|
@@ -16,7 +31,10 @@ This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC
 ```lean
 import Cctx
 
-opaque CCtx (α : Type u) (β : Type v) : Type (max u v)
+structure CCtx (α : Type u) (β : Type v) where
+  private mk ::
+  toFun : β → α
+
 abbrev Ctx (α : Type u) := CCtx α α
 
 -- Intuitive facade (term elaborator): hole appears exactly once;
@@ -24,21 +42,19 @@ abbrev Ctx (α : Type u) := CCtx α α
 cctx xs => x :: y :: xs
 cctx t  => .bin (.bin t t') t''
 
--- Build contexts in C (no Lean-side hole object)
 CCtx.empty : CCtx α α
-CCtx.mk1 tag holeIdx
-CCtx.mk2 tag x0 holeIdx          -- N-1 filled fields, hole at holeIdx
-CCtx.mk3 tag x0 x1 holeIdx
--- … through mk8
-CCtx.apply / (++.)               -- plug value into hole; consumes context
-CCtx.compose                     -- concatenate contexts; consumes both
+CCtx.mk2 tag x0 holeIdx f   -- denotation `f`; runtime discards `f`
+-- … mk1 through mk8
+CCtx.apply / (++.)            -- plug value into hole; consumes context
+CCtx.compose                  -- concatenate contexts; consumes both
 ```
 
 Non-hole arguments to `mkN` are the remaining fields in **ascending index order**.
-Example: `List.cons` is tag `1` with hole at tail index `1`, so `mk2 1 head 1`.
+Example: `List.cons` is tag `1` with hole at tail index `1`, so
+`mk2 1 head 1 (fun hole => head :: hole)`.
 
 ```lean
-unsafe def mapTd (xs : List α) (f : α → β) : List β :=
+def mapTd (xs : List α) (f : α → β) : List β :=
   let rec go : List α → Ctx (List β) → List β
     | [], acc => acc ++. []
     | x :: xs, acc =>
@@ -51,6 +67,7 @@ unsafe def mapTd (xs : List α) (f : α → β) : List β :=
 - `apply` / `compose` **consume** their context arguments.
 - Hole slots hold an internal C sentinel (never constructed as a Lean term); overwriting them does not `dec` the old value.
 - `holePtr` is a weak address; it is only valid while `res` is alive.
+- Prefer `apply` / `++.` in executable code; raw `.toFun` on a runtime handle is not meaningful.
 
 ## Preconditions / UB
 
@@ -58,7 +75,8 @@ Unchecked preconditions of `mkN`:
 
 - `tag` is a valid constructor tag for an `N`-field object ctor
 - `holeIdx < N`
-- non-hole arguments match the ctor's field layout (caller responsibility)
+- non-hole arguments match the ctor's field layout
+- denotation `f` matches that constructor frame (caller / `cctx` elaborator)
 
 ## Runtime representation
 
@@ -91,4 +109,4 @@ to an exe that embeds the Lean frontend); it does **not** fix `#eval` of your FF
 ## Future work
 
 - Optional compose-handle reuse
-- Proof-oriented models in a separate module
+- Optional dual representation so arbitrary Lean denotations are safe at runtime
