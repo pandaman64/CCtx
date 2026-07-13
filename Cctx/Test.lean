@@ -122,3 +122,18 @@ public def run : IO Unit := do
   IO.println "all tests passed"
 
 end Cctx.Tests
+
+/-! Scalar-hole diagnostic (elaborator rejects non-object holes via LCNF layout). -/
+
+private inductive ScalarHole where
+  | mk : UInt8 → ScalarHole
+
+/--
+error: context hole at field 0 of `_private.Cctx.Test.0.ScalarHole.mk` is not a boxed object field
+  scalar size=1 offset=0 : UInt8
+Lean type:
+  UInt8
+only boxed holes are supported
+-/
+#guard_msgs in
+example : CCtx ScalarHole UInt8 := cctx x => ScalarHole.mk x

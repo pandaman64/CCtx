@@ -1,7 +1,8 @@
 module
 
-public import Cctx.Basic
+public meta import Cctx.Basic
 public meta import Lean
+public meta import Lean.Compiler.LCNF.ToImpureType
 
 /-!
 Term elaborator for constructor-context syntax `cctx hole => body`.
@@ -9,11 +10,12 @@ Term elaborator for constructor-context syntax `cctx hole => body`.
 The hole binder must appear exactly once in `body`. The path from the root of
 `body` to the hole must be inductive constructor applications; sibling fields
 may be arbitrary terms (including unboxed scalars). The hole itself must have a
-boxed runtime representation. Elaborates to `CCtx.empty`, `CCtx.mkN`, and
-`CCtx.compose`.
+boxed runtime representation (checked via `Lean.Compiler.LCNF.getCtorLayout`).
+Elaborates to `CCtx.empty`, `CCtx.mkN`, and `CCtx.compose`.
 -/
 
 open Lean Meta Elab Term
+open Lean.Compiler.LCNF
 
 meta section
 
@@ -27,22 +29,6 @@ private partial def countFVar (fvarId : FVarId) (e : Expr) : Nat :=
   | .mdata _ e => countFVar fvarId e
   | .proj _ _ e => countFVar fvarId e
   | _ => 0
-
-/--
-Types that the Lean compiler stores unboxed in constructor objects.
-A context hole of one of these types cannot hold the runtime sentinel.
--/
-private def isUnboxedCtorFieldType (ty : Expr) : MetaM Bool := do
-  let ty ← whnf ty
-  let .const name _ := ty.getAppFn | return false
-  return name == ``UInt8 || name == ``UInt16 || name == ``UInt32 || name == ``UInt64
-    || name == ``USize || name == ``Float || name == ``Float32
-
-private def ensureBoxedHole (ctorName : Name) (holeIdx : Nat) (holeFieldTy : Expr) : MetaM Unit := do
-  if (← isUnboxedCtorFieldType holeFieldTy) then
-    throwError "context hole at field {holeIdx} of `{ctorName}` has unboxed type\
-      {indentExpr holeFieldTy}\n\
-      only boxed holes are supported"
 
 private def matchCCtxType? (ty : Expr) : MetaM (Option (Expr × Expr)) := do
   let ty ← whnf ty
@@ -65,6 +51,31 @@ private def getCCtxTypes (expectedType? : Option Expr) : TermElabM (Expr × Expr
     unless (← isDefEq expected cctx) do
       throwError "expected type{indentExpr expected}\nis not a constructor context `CCtx _ _`"
   return (α, β)
+
+/--
+`getCtorLayout` fills the LCNF cache when missing (same algorithm as after
+`compileDecls` on this toolchain).
+-/
+private def ensureCtorLayout (ctorName : Name) : CoreM CtorLayout :=
+  getCtorLayout ctorName
+
+private def formatFieldInfo : CtorFieldInfo → MessageData
+  | .object i ty => m!"boxed object slot {i} : {ty}"
+  | .usize i => m!"usize slot {i}"
+  | .scalar sz off ty => m!"scalar size={sz} offset={off} : {ty}"
+  | .erased => m!"erased"
+  | .void => m!"void"
+
+/-- Require the hole source field to be a boxed object slot. -/
+private def ensureObjectHole (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
+    (holeFieldTy : Expr) : MetaM Unit := do
+  match info with
+  | .object .. => pure ()
+  | _ =>
+    throwError "context hole at field {holeIdx} of `{ctorName}` is not a boxed object field\
+      {indentD (formatFieldInfo info)}\n\
+      Lean type:{indentExpr holeFieldTy}\n\
+      only boxed holes are supported"
 
 private def mkMkN (cidx : Nat) (nonHoles : Array Expr) (holeIdx : Nat)
     (resultTy : Expr) (holeFieldTy : Expr) (f : Expr) : MetaM Expr := do
@@ -149,11 +160,11 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let holeField := fields[idx]!
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
-    ensureBoxedHole ctor.name idx holeFieldTy
+    let layout ← ensureCtorLayout ctor.name
+    ensureObjectHole ctor.name idx layout.fieldInfo[idx]! holeFieldTy
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
     let frame ← mkMkN ctor.cidx nonHoles idx resultTy holeFieldTy f
-    -- `empty` composed on the right is a no-op at runtime, but avoid clutter.
     if (← whnf inner).isAppOf ``CCtx.empty then
       return frame
     else

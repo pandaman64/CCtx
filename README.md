@@ -13,7 +13,7 @@ Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β`
 | `compose` | `∘` | exclusive: O(1) link; shared: path-copy then link |
 | `mkN … f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index |
 
-`cctx` elaborates to `mkN`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
+`cctx` elaborates to `mkN`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `mkN`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
 
 Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong `f` makes proofs diverge from runtime, same class of bug as a wrong `Array` extern.
 
@@ -69,7 +69,7 @@ def mapTd (xs : List α) (f : α → β) : List β :=
 - Hole slots hold an internal C sentinel (never constructed as a Lean term); overwriting them does not `dec` the old value.
 - `holePtr` is a weak address; it is only valid while `res` is alive.
 - Prefer `apply` / `++.` in executable code; raw `.toFun` on a runtime handle is not meaningful.
-- Unboxed/scalar holes are unsupported (rejected by the elaborator and by the C runtime).
+- Unboxed/scalar holes are unsupported (rejected by the elaborator via LCNF layout; also rejected by the C runtime).
 
 ## Preconditions / UB
 
