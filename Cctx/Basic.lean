@@ -9,11 +9,13 @@ First-class constructor context (Minamide tuple).
 
 **Runtime:** values are Minamide tuples implemented in C (`c/lean_cctx.c`).
 Operations and `mkN` are `@[extern]` with Lean bodies used by the kernel.
-Exclusive contexts update the hole in place; shared contexts are path-copied.
+Exclusive contexts update the hole in place (O(1)); shared contexts are
+path-copied by walking a per-node path index stored past any unboxed scalars.
 
-`mkN` takes a denotation `f`; the Lean body is `⟨f⟩`, while C discards `f` and
-builds the constructor handle. The elaborator/`cctx` must pass an `f` that
-matches the tag and fields (unchecked trust boundary).
+`mkN` takes a denotation `f`; the Lean body is `⟨f⟩`. At runtime C evaluates
+`f(sentinel)` so Lean allocates the real constructor layout (including unboxed
+scalar siblings), then clones it with a trailing path-index byte. The hole must
+be a boxed field; unboxed/scalar holes are rejected.
 
 **Unique linear chain:** constructors on the path from `res` to the hole must
 stay exclusively owned through `res` (siblings may be shared). The exclusive
@@ -44,10 +46,11 @@ def empty {α : Type u} : CCtx α α := ⟨id⟩
 /-!
 ## Direct constructors (`mk1` … `mk8`)
 
-Each `mkN` allocates an `N`-field constructor of the given `tag`, with a hole at
+Each `mkN` describes an `N`-field constructor of the given `tag`, with a hole at
 `holeIdx`. The remaining `N-1` arguments are the non-hole fields in **ascending
 field-index order**. The final argument `f` is the logical denotation
-(`toFun (mkN … f) = f`); the runtime discards `f`.
+(`toFun (mkN … f) = f`); the runtime applies `f` to a hole sentinel to obtain
+the real constructor layout.
 
 Example (List.cons = tag 1, hole at tail = 1):
 `mk2 1 head 1 (fun hole => head :: hole)` ≋ `cctx hole => head :: hole`.

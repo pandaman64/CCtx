@@ -8,7 +8,9 @@ Term elaborator for constructor-context syntax `cctx hole => body`.
 
 The hole binder must appear exactly once in `body`. The path from the root of
 `body` to the hole must be inductive constructor applications; sibling fields
-may be arbitrary terms. Elaborates to `CCtx.empty`, `CCtx.mkN`, and `CCtx.compose`.
+may be arbitrary terms (including unboxed scalars). The hole itself must have a
+boxed runtime representation. Elaborates to `CCtx.empty`, `CCtx.mkN`, and
+`CCtx.compose`.
 -/
 
 open Lean Meta Elab Term
@@ -25,6 +27,22 @@ private partial def countFVar (fvarId : FVarId) (e : Expr) : Nat :=
   | .mdata _ e => countFVar fvarId e
   | .proj _ _ e => countFVar fvarId e
   | _ => 0
+
+/--
+Types that the Lean compiler stores unboxed in constructor objects.
+A context hole of one of these types cannot hold the runtime sentinel.
+-/
+private def isUnboxedCtorFieldType (ty : Expr) : MetaM Bool := do
+  let ty ← whnf ty
+  let .const name _ := ty.getAppFn | return false
+  return name == ``UInt8 || name == ``UInt16 || name == ``UInt32 || name == ``UInt64
+    || name == ``USize || name == ``Float || name == ``Float32
+
+private def ensureBoxedHole (ctorName : Name) (holeIdx : Nat) (holeFieldTy : Expr) : MetaM Unit := do
+  if (← isUnboxedCtorFieldType holeFieldTy) then
+    throwError "context hole at field {holeIdx} of `{ctorName}` has unboxed type\
+      {indentExpr holeFieldTy}\n\
+      only boxed holes are supported"
 
 private def matchCCtxType? (ty : Expr) : MetaM (Option (Expr × Expr)) := do
   let ty ← whnf ty
@@ -131,6 +149,7 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let holeField := fields[idx]!
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
+    ensureBoxedHole ctor.name idx holeFieldTy
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
     let frame ← mkMkN ctor.cidx nonHoles idx resultTy holeFieldTy f

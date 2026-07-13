@@ -21,6 +21,39 @@ private inductive Tree where
 private instance : ToString Tree where
   toString t := toString (repr t)
 
+/-!
+Constructors with mixed unboxed scalars and a boxed hole.
+Source field indices and boxed slot indices intentionally diverge for `mid`.
+-/
+private inductive Mixed where
+  | mid : UInt8 → List Nat → UInt32 → Mixed
+  | before : Float → USize → List Nat → Mixed
+  | after : List Nat → UInt16 → UInt64 → Mixed
+  | wide : UInt8 → Float32 → List Nat → UInt16 → UInt32 → UInt64 → USize → Mixed
+  deriving BEq, Repr
+
+private def f32_2_25 : Float32 := Float32.ofBits 0x40100000
+
+private instance : ToString Mixed where
+  toString t := toString (repr t)
+
+/-- Nested spine across differently laid-out constructors. -/
+private inductive Nest where
+  | tip : List Nat → Nest
+  | wrap : UInt8 → Nest → UInt32 → Nest
+  deriving BEq, Repr
+
+private instance : ToString Nest where
+  toString t := toString (repr t)
+
+/-- Build `[n-1, …, 0]` via successive exclusive compose (also exercises depth > 64). -/
+private def deepCons (n : Nat) : List Nat :=
+  let rec go (i : Nat) (acc : Ctx (List Nat)) : List Nat :=
+    match i with
+    | 0 => acc ++. []
+    | i' + 1 => go i' (CCtx.compose acc (cctx ys => i' :: ys))
+  go n CCtx.empty
+
 public def run : IO Unit := do
   IO.println "start"
   assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
@@ -43,6 +76,49 @@ public def run : IO Unit := do
     (CCtx.testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
   assertEq "share apply compose"
     (CCtx.testShareApply (cctx xs => 1 :: 2 :: xs) []) [1, 2]
+
+  -- Scalar siblings; hole is boxed `List Nat` (source index ≠ boxed slot for `mid`).
+  assertEq "mixed mid"
+    ((cctx xs => Mixed.mid 7 xs 99) ++. [1, 2])
+    (Mixed.mid 7 [1, 2] 99)
+  assertEq "mixed before"
+    ((cctx xs => Mixed.before 1.5 (USize.ofNat 42) xs) ++. [3])
+    (Mixed.before 1.5 (USize.ofNat 42) [3])
+  assertEq "mixed after"
+    ((cctx xs => Mixed.after xs 5 1000) ++. [8, 9])
+    (Mixed.after [8, 9] 5 1000)
+  assertEq "mixed wide"
+    ((cctx xs => Mixed.wide 1 f32_2_25 xs 3 4 5 (USize.ofNat 6)) ++. [7])
+    (Mixed.wide 1 f32_2_25 [7] 3 4 5 (USize.ofNat 6))
+
+  assertEq "share mixed mid"
+    (CCtx.testShareApply (cctx xs => Mixed.mid 7 xs 99) [1, 2])
+    (Mixed.mid 7 [1, 2] 99)
+  assertEq "share mixed wide"
+    (CCtx.testShareApply
+      (cctx xs => Mixed.wide 1 f32_2_25 xs 3 4 5 (USize.ofNat 6)) [7])
+    (Mixed.wide 1 f32_2_25 [7] 3 4 5 (USize.ofNat 6))
+
+  assertEq "nest mixed layouts"
+    ((cctx xs => Nest.wrap 9 (.tip xs) 11) ++. [1, 2])
+    (Nest.wrap 9 (.tip [1, 2]) 11)
+  assertEq "nest compose across layouts"
+    (CCtx.compose
+      (cctx n => Nest.wrap 1 n 2)
+      (cctx xs => Nest.tip xs) ++. [3, 4])
+    (Nest.wrap 1 (.tip [3, 4]) 2)
+  assertEq "share nest"
+    (CCtx.testShareApply (cctx xs => Nest.wrap 9 (.tip xs) 11) [1, 2])
+    (Nest.wrap 9 (.tip [1, 2]) 11)
+
+  -- Depth formerly limited by PATH_MAX=64.
+  assertEq "deep compose 100"
+    (deepCons 100)
+    ((List.range 100).reverse)
+  assertEq "deep compose 128"
+    (deepCons 128)
+    ((List.range 128).reverse)
+
   IO.println "all tests passed"
 
 end Cctx.Tests

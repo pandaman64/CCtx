@@ -2,18 +2,17 @@
 #include <lean/lean.h>
 #include <stdint.h>
 
-#define LEAN_CCTX_PATH_MAX 64
-
 LEAN_EXPORT void lean_initialize_cctx(void);
 
 LEAN_EXPORT lean_object * lean_cctx_empty(void);
 
 /*
- * mkN: allocate an N-field constructor context directly.
- * Non-hole fields are the N-1 arguments in ascending field-index order;
- * field `holeIdx` is filled with an internal sentinel (never exposed to Lean).
- * The final `f` is the Lean denotation (owned); discarded here — used only by
- * the kernel via the Lean `@[extern] def` body `⟨f⟩`.
+ * mkN: build a constructor context from denotation `f`.
+ * Non-hole fields and `tag`/`holeIdx` are still passed for calling-convention
+ * compatibility with the Lean `@[extern]` decls; the runtime discards them and
+ * evaluates `f(sentinel)` so Lean allocates the real constructor layout
+ * (including unboxed scalar siblings). The hole must be a boxed field.
+ * The final `f` is also the Lean denotation used by the kernel via `⟨f⟩`.
  */
 LEAN_EXPORT lean_object * lean_cctx_mk1(uint8_t tag, size_t holeIdx, lean_object * f);
 LEAN_EXPORT lean_object * lean_cctx_mk2(uint8_t tag, lean_object * x0, size_t holeIdx,
