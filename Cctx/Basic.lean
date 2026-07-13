@@ -9,9 +9,12 @@ First-class constructor context (Minamide tuple).
 `empty`, `mk`, `compose`, or `cctx`. Equational lemmas live in `Cctx.Lemmas`.
 
 **Runtime:** values are Minamide tuples implemented in C (`c/lean_cctx.c`).
-Operations and `mk` are `@[extern]` with Lean bodies used by the kernel.
-Exclusive contexts update the hole in place (O(1)); shared contexts are
-path-copied by walking a per-node path index stored past any unboxed scalars.
+Operations, `mk`, and `toFun` are `@[extern]` with Lean bodies used by the
+kernel. Exclusive contexts update the hole in place (O(1)); shared contexts
+are path-copied by walking a per-node path index stored past any unboxed
+scalars. `toFun` is a def (not a structure projection) so LCNF keeps the
+extern call; its C implementation is apply. Partial `c.toFun` is a Lean PAP;
+repeated applications share the handle and path-copy.
 
 `mk` takes a boxed object-slot index and a denotation `f`; the Lean body is
 `⟨f⟩`. At runtime C evaluates `f(sentinel)` so Lean allocates the real
@@ -33,13 +36,25 @@ Logically a function `β → α`. Construct with `empty`, `mk`, `compose`, or `c
 -/
 structure CCtx (α : Type u) (β : Type v) where
   private ofFun ::
-  /-- Denotation as a function (for proofs; prefer `apply` in executable code). -/
-  toFun : β → α
+  /-- Logical denotation of a constructor context as a function. -/
+  private den : β → α
 
 /-- Homogeneous constructor context. -/
 abbrev Ctx (α : Type u) := CCtx α α
 
 namespace CCtx
+
+/--
+Denotation as a function. At runtime, `lean_cctx_to_fun` is apply (arity 2).
+Partial `c.toFun` is a Lean PAP; multiple applications path-copy.
+Prefer `apply` / `++.` when you do not need the reusable function.
+
+Implemented as a def (not a structure projection): LCNF unfolds non-builtin
+projections and would ignore `@[extern]` on a field accessor.
+-/
+@[extern "lean_cctx_to_fun"]
+def toFun {α : Type u} {β : Type v} (c : CCtx α β) : β → α :=
+  c.den
 
 /-- Empty context (`cctx hole => hole`). Logically `id`. -/
 @[extern "lean_cctx_empty"]

@@ -12,6 +12,7 @@ Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β`
 | `apply` / `++.` | function application | exclusive: O(1) in-place fill; shared: O(N) path-copy |
 | `compose` | `∘` | exclusive: O(1) link; shared: path-copy then link |
 | `mk holeIdx f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index `holeIdx` |
+| `toFun` | denotation | `lean_cctx_to_fun` = apply; partial `c.toFun` is a Lean PAP (shared → path-copy) |
 
 `cctx` elaborates to `mk`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `mk`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info; boxed holes pass their **object slot** as `holeIdx`. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
 
@@ -32,7 +33,7 @@ This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC
 import Cctx
 
 -- Constructor `ofFun` is private; build with empty / mk / compose / cctx.
--- Field `toFun` is public for proofs (like Array.toList).
+-- `toFun` is a public @[extern] def (like Array.toList); runtime is apply / PAP.
 CCtx α β
 Ctx α                          -- abbrev for CCtx α α
 
@@ -45,6 +46,7 @@ CCtx.empty : CCtx α α
 CCtx.mk holeIdx f             -- boxed object slot + denotation; runtime applies `f`
 CCtx.apply / (++.)            -- plug value into hole; consumes context
 CCtx.compose                  -- concatenate contexts; consumes both
+CCtx.toFun                    -- denotation; `c.toFun` is PAP, `c.toFun x` is apply
 
 -- Equational API (Cctx.Lemmas): toFun_empty, toFun_mk, toFun_compose,
 -- apply_def, apply_empty, apply_compose, ext' / toFun_inj
@@ -66,10 +68,12 @@ def mapTd (xs : List α) (f : α → β) : List β :=
 
 ## Ownership
 
-- `apply` / `compose` **consume** their context arguments.
+- `apply` / `compose` / `toFun` **consume** their context arguments when fully applied.
+- `c.toFun` (unsaturated) is a Lean PAP over the handle; each application uses
+  `apply` (shared captures path-copy). Prefer `apply` / `++.` when you do not
+  need the reusable function.
 - Hole slots hold an internal C sentinel (never constructed as a Lean term); overwriting them does not `dec` the old value.
 - `holePtr` is a weak address; it is only valid while `res` is alive.
-- Prefer `apply` / `++.` in executable code; raw `.toFun` on a runtime handle is not meaningful.
 - Unboxed/scalar holes are unsupported (rejected by the elaborator via LCNF layout; also rejected by the C runtime).
 
 ## Preconditions / UB

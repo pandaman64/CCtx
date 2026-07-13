@@ -54,6 +54,31 @@ private def deepCons (n : Nat) : List Nat :=
     | i' + 1 => go i' (CCtx.compose acc (cctx ys => i' :: ys))
   go n CCtx.empty
 
+/-- Exercise unsaturated `toFun` (Lean PAP) with a non-closed context. -/
+private def toFunMulti (n : Nat) : List Nat × List Nat :=
+  let f := (cctx xs => n :: xs).toFun
+  (f [2], f [3])
+
+/-- Force a call through a stored function value (Lean closure / `lean_apply`). -/
+@[noinline]
+private def callFun (f : List Nat → List Nat) (xs : List Nat) : List Nat :=
+  f xs
+
+/--
+Store `c.toFun` in a variable and apply via `callFun`, so codegen cannot
+specialize to a direct `lean_cctx_to_fun(c, x)` and must go through a closure.
+-/
+private def toFunStored (n : Nat) : List Nat × List Nat :=
+  let f := (cctx xs => n :: xs).toFun
+  (callFun f [2], callFun f [3])
+
+/-- Same, but keep `f` in a list so the value is clearly first-class. -/
+private def toFunStoredInList (n : Nat) : List Nat :=
+  let fs := [(cctx xs => n :: xs).toFun]
+  match fs with
+  | f :: _ => callFun f [9, 8]
+  | [] => []
+
 public def run : IO Unit := do
   IO.println "start"
   assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
@@ -110,6 +135,21 @@ public def run : IO Unit := do
   assertEq "share nest"
     (CCtx.testShareApply (cctx xs => Nest.wrap 9 (.tip xs) 11) [1, 2])
     (Nest.wrap 9 (.tip [1, 2]) 11)
+
+  -- toFun: extern is apply; unsaturated toFun is a Lean PAP.
+  assertEq "toFun once"
+    ((cctx xs => 1 :: xs).toFun [2, 3]) [1, 2, 3]
+  assertEq "toFun empty"
+    ((CCtx.empty : Ctx (List Nat)).toFun [1]) [1]
+  assertEq "toFun nested"
+    ((cctx xs => 1 :: 2 :: xs).toFun []) [1, 2]
+  let (a, b) := toFunMulti 1
+  assertEq "toFun multi first" a [1, 2]
+  assertEq "toFun multi second" b [1, 3]
+  let (c1, c2) := toFunStored 1
+  assertEq "toFun stored first" c1 [1, 2]
+  assertEq "toFun stored second" c2 [1, 3]
+  assertEq "toFun stored in list" (toFunStoredInList 7) [7, 9, 8]
 
   -- Depth formerly limited by PATH_MAX=64.
   assertEq "deep compose 100"

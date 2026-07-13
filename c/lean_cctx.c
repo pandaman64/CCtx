@@ -229,6 +229,10 @@ LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) 
     }
 }
 
+LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
+    return lean_cctx_apply(c, x);
+}
+
 LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) {
     lean_cctx_ensure_init();
     if (lean_cctx_is_empty(c2)) {

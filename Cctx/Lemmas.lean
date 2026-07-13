@@ -15,12 +15,12 @@ namespace CCtx
 @[ext]
 theorem ext {α : Type u} {β : Type v} {c₁ c₂ : CCtx α β}
     (h : c₁.toFun = c₂.toFun) : c₁ = c₂ := by
-  cases c₁; cases c₂; simp_all
+  cases c₁; cases c₂; simp_all [toFun]
 
 @[simp]
 theorem toFun_inj {α : Type u} {β : Type v} {c₁ c₂ : CCtx α β} :
     c₁.toFun = c₂.toFun ↔ c₁ = c₂ := by
-  cases c₁; cases c₂; simp
+  cases c₁; cases c₂; simp [toFun]
 
 @[simp, grind =]
 theorem apply_def {α : Type u} {β : Type v} (c : CCtx α β) (x : β) :
