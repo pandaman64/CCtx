@@ -31,11 +31,10 @@ This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC
 ```lean
 import Cctx
 
-structure CCtx (α : Type u) (β : Type v) where
-  ofFun ::
-  toFun : β → α
-
-abbrev Ctx (α : Type u) := CCtx α α
+-- Constructor `ofFun` is private; build with empty / mk / compose / cctx.
+-- Field `toFun` is public for proofs (like Array.toList).
+CCtx α β
+Ctx α                          -- abbrev for CCtx α α
 
 -- Intuitive facade (term elaborator): hole appears exactly once;
 -- path to the hole must be constructor applications; hole must be boxed.
@@ -46,6 +45,9 @@ CCtx.empty : CCtx α α
 CCtx.mk holeIdx f             -- boxed object slot + denotation; runtime applies `f`
 CCtx.apply / (++.)            -- plug value into hole; consumes context
 CCtx.compose                  -- concatenate contexts; consumes both
+
+-- Equational API (Cctx.Lemmas): toFun_empty, toFun_mk, toFun_compose,
+-- apply_def, apply_empty, apply_compose, ext' / toFun_inj
 ```
 
 `holeIdx` is the **boxed object slot** of the hole (LCNF `CtorFieldInfo.object i`),

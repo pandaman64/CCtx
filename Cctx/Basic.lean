@@ -5,7 +5,8 @@ First-class constructor context (Minamide tuple).
 
 **Logical model:** `CCtx α β` is a wrapper around a function `β → α`
 (like `Array` wraps `List`). `apply` is application, `compose` is `∘`,
-`empty` is `id`.
+`empty` is `id`. The constructor `ofFun` is private; build values with
+`empty`, `mk`, `compose`, or `cctx`. Equational lemmas live in `Cctx.Lemmas`.
 
 **Runtime:** values are Minamide tuples implemented in C (`c/lean_cctx.c`).
 Operations and `mk` are `@[extern]` with Lean bodies used by the kernel.
@@ -28,12 +29,10 @@ public section
 /--
 Constructor context with result type `α` and hole type `β`.
 
-Logically a function `β → α`. Prefer `empty`, `mk`, `compose`, or `cctx`
-over the raw constructor `ofFun`.
+Logically a function `β → α`. Construct with `empty`, `mk`, `compose`, or `cctx`.
 -/
 structure CCtx (α : Type u) (β : Type v) where
-  /-- Raw constructor; prefer `empty` / `mk` / `compose` / `cctx`. -/
-  ofFun ::
+  private ofFun ::
   /-- Denotation as a function (for proofs; prefer `apply` in executable code). -/
   toFun : β → α
 
@@ -43,7 +42,7 @@ abbrev Ctx (α : Type u) := CCtx α α
 namespace CCtx
 
 /-- Empty context (`cctx hole => hole`). Logically `id`. -/
-@[expose, extern "lean_cctx_empty"]
+@[extern "lean_cctx_empty"]
 def empty {α : Type u} : CCtx α α := ofFun id
 
 /-!
@@ -58,18 +57,18 @@ Example (`List.cons` hole at the boxed tail slot `1`):
 `mk 1 (fun hole => head :: hole)` ≋ `cctx hole => head :: hole`.
 -/
 
-@[expose, extern "lean_cctx_mk"]
+@[extern "lean_cctx_mk"]
 def mk {α : Type u} {β : Type v}
     (holeIdx : USize) (f : β → α) : CCtx α β :=
   ofFun f
 
 /-- Plug `x` into the hole; consumes the context. Logically function application. -/
-@[expose, extern "lean_cctx_apply"]
+@[extern "lean_cctx_apply"]
 def apply {α : Type u} {β : Type v} (c : CCtx α β) (x : β) : α :=
   c.toFun x
 
 /-- Compose; consumes both. Logically function composition. -/
-@[expose, extern "lean_cctx_compose"]
+@[extern "lean_cctx_compose"]
 def compose {α : Type u} {β : Type v} {γ : Type w}
     (c1 : CCtx α β) (c2 : CCtx β γ) : CCtx α γ :=
   ofFun (c1.toFun ∘ c2.toFun)
