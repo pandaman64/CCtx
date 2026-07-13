@@ -11,7 +11,7 @@ The hole binder must appear exactly once in `body`. The path from the root of
 `body` to the hole must be inductive constructor applications; sibling fields
 may be arbitrary terms (including unboxed scalars). The hole itself must have a
 boxed runtime representation (checked via `Lean.Compiler.LCNF.getCtorLayout`).
-Elaborates to `CCtx.empty`, `CCtx.mkN`, and `CCtx.compose`.
+Elaborates to `CCtx.empty`, `CCtx.mk`, and `CCtx.compose`.
 -/
 
 open Lean Meta Elab Term
@@ -66,66 +66,21 @@ private def formatFieldInfo : CtorFieldInfo → MessageData
   | .erased => m!"erased"
   | .void => m!"void"
 
-/-- Require the hole source field to be a boxed object slot. -/
-private def ensureObjectHole (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
-    (holeFieldTy : Expr) : MetaM Unit := do
+/--
+Require the hole source field to be a boxed object slot; return that slot index
+(`CtorFieldInfo.object i`).
+-/
+private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
+    (holeFieldTy : Expr) : MetaM Nat := do
   match info with
-  | .object .. => pure ()
+  | .object i _ => return i
   | _ =>
     throwError "context hole at field {holeIdx} of `{ctorName}` is not a boxed object field\
       {indentD (formatFieldInfo info)}\n\
       Lean type:{indentExpr holeFieldTy}\n\
       only boxed holes are supported"
 
-private def mkMkN (cidx : Nat) (nonHoles : Array Expr) (holeIdx : Nat)
-    (resultTy : Expr) (holeFieldTy : Expr) (f : Expr) : MetaM Expr := do
-  let n := nonHoles.size + 1
-  if n == 0 || n > 8 then
-    throwError "constructor contexts support 1–8 fields, got {n}"
-  let tag := toExpr (UInt8.ofNat cidx)
-  let holeIdxE := toExpr (USize.ofNat holeIdx)
-  let tys ← nonHoles.mapM inferType
-  match n with
-  | 1 =>
-    mkAppOptM ``CCtx.mk1 #[some resultTy, some holeFieldTy, some tag, some holeIdxE, some f]
-  | 2 =>
-    mkAppOptM ``CCtx.mk2
-      #[some tys[0]!, some resultTy, some holeFieldTy, some tag, some nonHoles[0]!, some holeIdxE,
-        some f]
-  | 3 =>
-    mkAppOptM ``CCtx.mk3
-      #[some tys[0]!, some tys[1]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some holeIdxE, some f]
-  | 4 =>
-    mkAppOptM ``CCtx.mk4
-      #[some tys[0]!, some tys[1]!, some tys[2]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some holeIdxE, some f]
-  | 5 =>
-    mkAppOptM ``CCtx.mk5
-      #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some holeIdxE, some f]
-  | 6 =>
-    mkAppOptM ``CCtx.mk6
-      #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!,
-        some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some holeIdxE, some f]
-  | 7 =>
-    mkAppOptM ``CCtx.mk7
-      #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!, some tys[5]!,
-        some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some nonHoles[5]!, some holeIdxE, some f]
-  | 8 =>
-    mkAppOptM ``CCtx.mk8
-      #[some tys[0]!, some tys[1]!, some tys[2]!, some tys[3]!, some tys[4]!, some tys[5]!,
-        some tys[6]!, some resultTy, some holeFieldTy,
-        some tag, some nonHoles[0]!, some nonHoles[1]!, some nonHoles[2]!, some nonHoles[3]!,
-        some nonHoles[4]!, some nonHoles[5]!, some nonHoles[6]!, some holeIdxE, some f]
-  | _ => unreachable!
-
-/-- Frame denotation: `fun holeVal => Ctor(... holeVal ...)` at `holeIdx`. -/
+/-- Frame denotation: `fun holeVal => Ctor(... holeVal ...)` at source `holeIdx`. -/
 private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     (holeFieldTy : Expr) : MetaM Expr := do
   withLocalDeclD `hole holeFieldTy fun holeVal => do
@@ -135,7 +90,7 @@ private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     mkLambdaFVars #[holeVal] body
 
 /--
-Peel a constructor spine from `e` down to `hole`, emitting `empty` / `mkN` /
+Peel a constructor spine from `e` down to `hole`, emitting `empty` / `mk` /
 `compose`. Sibling fields must not contain `hole`.
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
@@ -146,25 +101,23 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   else if let some (ctor, args) ← constructorApp? e then
     let fields := args.extract ctor.numParams args.size
     let mut holeIdx : Option Nat := none
-    let mut nonHoles : Array Expr := #[]
     for i in [:fields.size] do
       let f := fields[i]!
       if f.containsFVar hole.fvarId! then
         if holeIdx.isSome then
           throwError "hole occurs in more than one field of constructor `{ctor.name}`"
         holeIdx := some i
-      else
-        nonHoles := nonHoles.push f
     let some idx := holeIdx
       | throwError "hole does not occur under constructor `{ctor.name}`"
     let holeField := fields[idx]!
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
     let layout ← ensureCtorLayout ctor.name
-    ensureObjectHole ctor.name idx layout.fieldInfo[idx]! holeFieldTy
+    let objSlot ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
-    let frame ← mkMkN ctor.cidx nonHoles idx resultTy holeFieldTy f
+    let holeIdxE := toExpr (USize.ofNat objSlot)
+    let frame ← mkAppOptM ``CCtx.mk #[some resultTy, some holeFieldTy, some holeIdxE, some f]
     if (← whnf inner).isAppOf ``CCtx.empty then
       return frame
     else

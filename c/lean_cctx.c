@@ -28,7 +28,7 @@
  * must not be aliased elsewhere. Exclusive apply/compose only test
  * lean_is_exclusive(res); mid-spine sharing would make the weak hole
  * pointer and in-place update unsound. Non-path (sibling) fields may be
- * shared freely. Keep mkN / compose establishing this chain, and never
+ * shared freely. Keep mk / compose establishing this chain, and never
  * expose path nodes as ordinary Lean values.
  */
 
@@ -136,41 +136,26 @@ static lean_object * lean_ctor_shallow_copy(lean_object * o) {
     return c;
 }
 
-static int lean_cctx_find_hole_slot(lean_object * o, unsigned * out_slot) {
-    lean_cctx_assert(lean_is_ctor(o));
-    unsigned n = lean_ctor_num_objs(o);
-    int found = 0;
-    unsigned slot = 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (lean_ctor_get(o, i) == g_cctx_hole) {
-            if (found) return 0; /* more than one */
-            found = 1;
-            slot = i;
-        }
-    }
-    if (!found) return 0;
-    *out_slot = slot;
-    return 1;
-}
-
 /*
  * Turn the constructor returned by `f(sentinel)` into an exclusive path node:
- * clone with trailing path index = boxed slot of the sentinel, then drop the
- * temporary constructor. Consumes `built`.
+ * clone with trailing path index = `holeIdx`, then drop the temporary.
+ * Consumes `built`. `holeIdx` must be the boxed object slot of the sentinel.
  */
-static lean_object * lean_cctx_adopt_frame(lean_object * built) {
+static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) {
     if (!lean_is_ctor(built)) {
         fprintf(stderr, "lean_cctx: denotation did not return a constructor\n");
         abort();
     }
-    unsigned slot = 0;
-    if (!lean_cctx_find_hole_slot(built, &slot)) {
+    unsigned n = lean_ctor_num_objs(built);
+    if (holeIdx >= n || lean_ctor_get(built, holeIdx) != g_cctx_hole) {
         fprintf(stderr,
-                "lean_cctx: hole must be a boxed constructor field "
-                "(unboxed/scalar holes are unsupported)\n");
+                "lean_cctx: holeIdx %zu is not a boxed hole slot "
+                "(num_objs=%u; unboxed/scalar holes are unsupported)\n",
+                holeIdx, n);
         abort();
     }
-    lean_object * res = lean_ctor_clone_with_path_idx(built, (uint8_t)slot);
+    uint8_t slot = (uint8_t)holeIdx;
+    lean_object * res = lean_ctor_clone_with_path_idx(built, slot);
     lean_dec(built);
     uintptr_t hole = (uintptr_t)(lean_ctor_obj_cptr(res) + slot);
     return lean_cctx_mk_handle(res, hole);
@@ -180,99 +165,11 @@ static lean_object * lean_cctx_adopt_frame(lean_object * built) {
  * Evaluate denotation `f` at the hole sentinel so Lean allocates the real
  * constructor layout (including unboxed scalar siblings). Consumes `f`.
  */
-static lean_object * lean_cctx_mk_from_denotation(lean_object * f) {
+LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
     lean_cctx_ensure_init();
     lean_inc(g_cctx_hole);
     lean_object * built = lean_apply_1(f, g_cctx_hole);
-    return lean_cctx_adopt_frame(built);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk1(uint8_t tag, size_t holeIdx, lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk2(uint8_t tag, lean_object * x0, size_t holeIdx,
-                                        lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk3(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        size_t holeIdx, lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk4(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, size_t holeIdx, lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    lean_dec(x2);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk5(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, lean_object * x3, size_t holeIdx,
-                                        lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    lean_dec(x2);
-    lean_dec(x3);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk6(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, lean_object * x3, lean_object * x4,
-                                        size_t holeIdx, lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    lean_dec(x2);
-    lean_dec(x3);
-    lean_dec(x4);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk7(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, lean_object * x3, lean_object * x4,
-                                        lean_object * x5, size_t holeIdx, lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    lean_dec(x2);
-    lean_dec(x3);
-    lean_dec(x4);
-    lean_dec(x5);
-    return lean_cctx_mk_from_denotation(f);
-}
-
-LEAN_EXPORT lean_object * lean_cctx_mk8(uint8_t tag, lean_object * x0, lean_object * x1,
-                                        lean_object * x2, lean_object * x3, lean_object * x4,
-                                        lean_object * x5, lean_object * x6, size_t holeIdx,
-                                        lean_object * f) {
-    (void)tag;
-    (void)holeIdx;
-    lean_dec(x0);
-    lean_dec(x1);
-    lean_dec(x2);
-    lean_dec(x3);
-    lean_dec(x4);
-    lean_dec(x5);
-    lean_dec(x6);
-    return lean_cctx_mk_from_denotation(f);
+    return lean_cctx_adopt_frame(built, holeIdx);
 }
 
 /* Path-driven copy following per-node path indices. Consumes res. */

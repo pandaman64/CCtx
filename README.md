@@ -11,9 +11,9 @@ Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β`
 | `empty` | `id` | `lean_box(0)` |
 | `apply` / `++.` | function application | exclusive: O(1) in-place fill; shared: O(N) path-copy |
 | `compose` | `∘` | exclusive: O(1) link; shared: path-copy then link |
-| `mkN … f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index |
+| `mk holeIdx f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index `holeIdx` |
 
-`cctx` elaborates to `mkN`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `mkN`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
+`cctx` elaborates to `mk`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `mk`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info; boxed holes pass their **object slot** as `holeIdx`. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
 
 Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong `f` makes proofs diverge from runtime, same class of bug as a wrong `Array` extern.
 
@@ -32,7 +32,7 @@ This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC
 import Cctx
 
 structure CCtx (α : Type u) (β : Type v) where
-  private mk ::
+  ofFun ::
   toFun : β → α
 
 abbrev Ctx (α : Type u) := CCtx α α
@@ -43,16 +43,15 @@ cctx xs => x :: y :: xs
 cctx t  => .bin (.bin t t') t''
 
 CCtx.empty : CCtx α α
-CCtx.mk2 tag x0 holeIdx f   -- denotation `f`; runtime applies `f`
--- … mk1 through mk8
+CCtx.mk holeIdx f             -- boxed object slot + denotation; runtime applies `f`
 CCtx.apply / (++.)            -- plug value into hole; consumes context
 CCtx.compose                  -- concatenate contexts; consumes both
 ```
 
-Non-hole arguments to `mkN` are the remaining fields in **ascending index order**
-(still passed for calling-convention compatibility; the runtime applies `f` instead).
-Example: `List.cons` is tag `1` with hole at tail index `1`, so
-`mk2 1 head 1 (fun hole => head :: hole)`.
+`holeIdx` is the **boxed object slot** of the hole (LCNF `CtorFieldInfo.object i`),
+not necessarily the source field index when unboxed siblings are present.
+Example: `List.cons` has a boxed hole at slot `1`, so
+`mk 1 (fun hole => head :: hole)`.
 
 ```lean
 def mapTd (xs : List α) (f : α → β) : List β :=
@@ -73,11 +72,10 @@ def mapTd (xs : List α) (f : α → β) : List β :=
 
 ## Preconditions / UB
 
-Unchecked preconditions of `mkN`:
+Unchecked preconditions of `mk`:
 
 - denotation `f` builds the intended constructor frame when applied to the hole
-- the hole is a boxed field of that constructor
-- non-hole arguments (if any) match the ctor's field layout for the Lean kernel body
+- `holeIdx` is the boxed object slot where that hole lives
 
 ## Runtime representation
 
