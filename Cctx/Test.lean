@@ -68,7 +68,7 @@ private def deepCons (n : Nat) : List Nat :=
   let rec go (i : Nat) (acc : Ctx (List Nat)) : List Nat :=
     match i with
     | 0 => acc ++. []
-    | i' + 1 => go i' (CCtx.compose acc (cctx ys => i' :: ys))
+    | i' + 1 => go i' (acc ++ (cctx ys => i' :: ys))
   go n CCtx.empty
 
 /-- Two independent constructor contexts (paper §7.1 cons products). -/
@@ -78,9 +78,9 @@ private def partition {α : Type u} (xs : List α) (p : α → Bool) : List α �
     | [] => (yes ++. [], no ++. [])
     | x :: xs =>
       if p x then
-        go xs (CCtx.compose yes (cctx ys => x :: ys)) no
+        go xs (yes ++ (cctx ys => x :: ys)) no
       else
-        go xs yes (CCtx.compose no (cctx ys => x :: ys))
+        go xs yes (no ++ (cctx ys => x :: ys))
   go xs CCtx.empty CCtx.empty
 
 /--
@@ -93,9 +93,9 @@ private def split {α : Type u} (xs : List α) (p : α → Bool) : List (List α
     | [] => all ++. [current ++. []]
     | x :: xs =>
       if p x then
-        go xs (cctx ys => x :: ys) (CCtx.compose all (cctx ys => (current ++. []) :: ys))
+        go xs (cctx ys => x :: ys) (all ++ (cctx ys => (current ++. []) :: ys))
       else
-        go xs (CCtx.compose current (cctx ys => x :: ys)) all
+        go xs (current ++ (cctx ys => x :: ys)) all
   go xs CCtx.empty CCtx.empty
 
 /--
@@ -107,7 +107,7 @@ private def tmap (t : Tree) (f : Nat → Nat) : Tree :=
     match t with
     | .leaf n => acc ++. .leaf (f n)
     | .bin l r =>
-      go r (CCtx.compose acc (cctx t => .bin (go l CCtx.empty) t))
+      go r (acc ++ (cctx t => .bin (go l CCtx.empty) t))
   go t CCtx.empty
 
 /-- Exercise unsaturated `toFun` (Lean PAP) with a non-closed context. -/
@@ -147,9 +147,7 @@ private def shareComposeNest : Nest :=
 
 /-- Reuse a composed context via shared apply. -/
 private def shareApplyAfterCompose : List Nat :=
-  testShareApply
-    (CCtx.compose (cctx xs => 1 :: xs) (cctx ys => 2 :: ys))
-    [3]
+  testShareApply ((cctx xs => 1 :: xs) ++ (cctx ys => 2 :: ys)) [3]
 
 public def run : IO Unit := do
   IO.println "start"
@@ -160,9 +158,9 @@ public def run : IO Unit := do
   assertEq "compose via nested"
     ((cctx xs => 7 :: xs) ++. [8, 9]) [7, 8, 9]
   assertEq "empty compose left"
-    (CCtx.compose (cctx xs => xs) (cctx ys => 1 :: ys) ++. []) [1]
+    (((CCtx.empty : Ctx (List Nat)) ++ (cctx ys => 1 :: ys)) ++. []) [1]
   assertEq "empty compose right"
-    (CCtx.compose (cctx xs => 1 :: xs) (cctx ys => ys) ++. []) [1]
+    (((cctx xs => 1 :: xs) ++ (CCtx.empty : Ctx (List Nat))) ++. []) [1]
   assertEq "tree hole left"
     ((cctx t => .bin t (Tree.leaf 3)) ++. Tree.leaf 1)
     (Tree.bin (Tree.leaf 1) (Tree.leaf 3))
@@ -222,9 +220,7 @@ public def run : IO Unit := do
     ((cctx xs => Nest.wrap 9 (.tip xs) 11) ++. [1, 2])
     (Nest.wrap 9 (.tip [1, 2]) 11)
   assertEq "nest compose across layouts"
-    (CCtx.compose
-      (cctx n => Nest.wrap 1 n 2)
-      (cctx xs => Nest.tip xs) ++. [3, 4])
+    (((cctx n => Nest.wrap 1 n 2) ++ (cctx xs => Nest.tip xs)) ++. [3, 4])
     (Nest.wrap 1 (.tip [3, 4]) 2)
   assertEq "share nest"
     (testShareApply (cctx xs => Nest.wrap 9 (.tip xs) 11) [1, 2])

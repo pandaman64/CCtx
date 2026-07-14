@@ -6,7 +6,7 @@ First-class constructor context (Minamide tuple).
 **Logical model:** `CCtx α β` is a wrapper around a function `β → α`
 (like `Array` wraps `List`). `apply` is application, `compose` is `∘`,
 `empty` is `id`. The constructor `ofFun` is private; build values with
-`empty`, `compose`, or `cctx` (preferred). Equational lemmas live in
+`empty`, `compose` / `++`, or `cctx` (preferred). Equational lemmas live in
 `Cctx.Lemmas`.
 
 **Runtime:** values are Minamide tuples implemented in C (`c/lean_cctx.c`).
@@ -25,9 +25,9 @@ also affect `sharecommon` (ctors compare the whole slot). These are
 representation costs, not semantic bugs.
 
 `toFun` is a def (not a structure projection) so LCNF keeps the extern call;
-its C implementation is apply. Prefer `apply` / `++.` in programs; use `toFun`
-for the logical denotation and equational reasoning. Partial `c.toFun` is a
-Lean PAP and path-copies on reuse.
+its C implementation is apply. Prefer `apply` / `++.` and `compose` / `++` in
+programs; use `toFun` for the logical denotation and equational reasoning.
+Partial `c.toFun` is a Lean PAP and path-copies on reuse.
 
 `internalMk` is the elaborator/`cctx` frame constructor. Prefer `cctx`.
 
@@ -41,7 +41,7 @@ public section
 /--
 Constructor context with result type `α` and hole type `β`.
 
-Logically a function `β → α`. Construct with `empty`, `compose`, or `cctx`.
+Logically a function `β → α`. Construct with `empty`, `compose` / `++`, or `cctx`.
 -/
 structure CCtx (α : Type u) (β : Type v) where
   private ofFun ::
@@ -56,8 +56,8 @@ namespace CCtx
 /--
 Denotation as a function. At runtime, `lean_cctx_to_fun` is apply (arity 2).
 
-Prefer `apply` / `++.` in programs. Use `toFun` for logic and lemmas.
-Partial `c.toFun` is a Lean PAP; multiple applications path-copy.
+Prefer `apply` / `++.` and `compose` / `++` in programs. Use `toFun` for logic
+and lemmas. Partial `c.toFun` is a Lean PAP; multiple applications path-copy.
 
 Implemented as a def (not a structure projection): LCNF unfolds non-builtin
 projections and would ignore `@[extern]` on a field accessor.
@@ -98,13 +98,18 @@ def internalMk {α : Type u} {β : Type v}
 def apply {α : Type u} {β : Type v} (c : CCtx α β) (x : β) : α :=
   c.toFun x
 
-/-- Compose; consumes both. Logically function composition. -/
+/-- Compose; consumes both. Logically function composition. Normally via `++`. -/
 @[extern "lean_cctx_compose"]
 def compose {α : Type u} {β : Type v} {γ : Type w}
     (c1 : CCtx α β) (c2 : CCtx β γ) : CCtx α γ :=
   ofFun (c1.toFun ∘ c2.toFun)
 
+/-- Heterogeneous append: `c1 ++ c2` is `compose`. Apply stays `++.`. -/
+instance {α : Type u} {β : Type v} {γ : Type w} :
+    HAppend (CCtx α β) (CCtx β γ) (CCtx α γ) where
+  hAppend := compose
+
 end CCtx
 
-/-- Apply context: `c ++. x`. -/
+/-- Apply context: `c ++. x`. Composition uses `++` (`HAppend`). -/
 infixr:65 " ++. " => CCtx.apply

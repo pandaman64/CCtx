@@ -10,7 +10,7 @@ Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β`
 |-----------|--------|---------|
 | `empty` | `id` | `lean_box(0)` |
 | `apply` / `++.` | function application | exclusive: O(1) in-place fill; shared: O(N) path-copy |
-| `compose` | `∘` | exclusive: O(1) link; shared: path-copy then link |
+| `compose` / `++` | `∘` (`HAppend`) | exclusive: O(1) link; shared: path-copy then link |
 | `internalMk holeIdx f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index at slot end |
 | `toFun` | denotation | `lean_cctx_to_fun` = apply; partial `c.toFun` is a Lean PAP (shared → path-copy) |
 
@@ -36,7 +36,7 @@ import Cctx
 
 -- Constructor `ofFun` is private; build with empty / compose / cctx.
 -- Prefer `cctx` over `internalMk`.
--- `toFun` is for logic; use `apply` / `++.` in programs.
+-- `toFun` is for logic; use `apply` / `++.` and `compose` / `++` in programs.
 CCtx α β
 Ctx α                          -- abbrev for CCtx α α
 
@@ -48,11 +48,11 @@ cctx t  => .bin (.bin t t') t''
 CCtx.empty : CCtx α α
 CCtx.internalMk holeIdx f     -- elaborator-facing; prefer `cctx`
 CCtx.apply / (++.)            -- plug value into hole; consumes context
-CCtx.compose                  -- concatenate contexts; consumes both
+CCtx.compose / (++)           -- concatenate contexts (`HAppend`); consumes both
 CCtx.toFun                    -- denotation / lemmas; programs should use apply
 
 -- Equational API (Cctx.Lemmas): toFun_empty, toFun_internalMk, toFun_compose,
--- apply_def, apply_empty, apply_compose, ext / toFun_inj
+-- apply_def, apply_empty, apply_compose, compose_eq, ext / toFun_inj
 ```
 
 `holeIdx` is the **boxed object slot** of the hole (LCNF `CtorFieldInfo.object i`),
@@ -65,7 +65,7 @@ def mapTd (xs : List α) (f : α → β) : List β :=
   let rec go : List α → Ctx (List β) → List β
     | [], acc => acc ++. []
     | x :: xs, acc =>
-      go xs (CCtx.compose acc (cctx ys => f x :: ys))
+      go xs (acc ++ (cctx ys => f x :: ys))
   go xs CCtx.empty
 ```
 
@@ -73,8 +73,8 @@ def mapTd (xs : List α) (f : α → β) : List β :=
 
 - `apply` / `compose` / fully-applied `toFun` **consume** their context arguments.
 - `c.toFun` (unsaturated) is a Lean PAP over the handle; each application uses
-  `apply` (shared captures path-copy). Prefer `apply` / `++.` in programs;
-  use `toFun` for the logical denotation.
+  `apply` (shared captures path-copy). Prefer `apply` / `++.` and `compose` / `++`
+  in programs; use `toFun` for the logical denotation.
 - Hole slots hold an internal C sentinel (never constructed as a Lean term); overwriting them does not `dec` the old value.
 - `holePtr` is a weak address; it is only valid while `res` is alive.
 - Unboxed/scalar holes are unsupported (rejected by the elaborator via LCNF layout; also rejected by the C runtime).

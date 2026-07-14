@@ -32,7 +32,7 @@ theorem apply_empty {α : Type u} (x : α) : apply empty x = x := (rfl)
 @[simp, grind =]
 theorem apply_compose {α : Type u} {β : Type v} {γ : Type w}
     (c1 : CCtx α β) (c2 : CCtx β γ) (x : γ) :
-    apply (compose c1 c2) x = apply c1 (apply c2 x) := (rfl)
+    apply (c1 ++ c2) x = apply c1 (apply c2 x) := (rfl)
 
 @[simp, grind =]
 theorem toFun_empty {α : Type u} : (empty : CCtx α α).toFun = id := (rfl)
@@ -40,7 +40,10 @@ theorem toFun_empty {α : Type u} : (empty : CCtx α α).toFun = id := (rfl)
 @[simp, grind =]
 theorem toFun_compose {α : Type u} {β : Type v} {γ : Type w}
     (c1 : CCtx α β) (c2 : CCtx β γ) :
-    (compose c1 c2).toFun = c1.toFun ∘ c2.toFun := (rfl)
+    (c1 ++ c2).toFun = c1.toFun ∘ c2.toFun := (rfl)
+
+@[simp] theorem compose_eq {α : Type u} {β : Type v} {γ : Type w}
+    (c1 : CCtx α β) (c2 : CCtx β γ) : compose c1 c2 = c1 ++ c2 := (rfl)
 
 @[simp, grind =]
 theorem toFun_internalMk {α : Type u} {β : Type v}
