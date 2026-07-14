@@ -71,6 +71,45 @@ private def deepCons (n : Nat) : List Nat :=
     | i' + 1 => go i' (CCtx.compose acc (cctx ys => i' :: ys))
   go n CCtx.empty
 
+/-- Two independent constructor contexts (paper §7.1 cons products). -/
+private def partition {α : Type u} (xs : List α) (p : α → Bool) : List α × List α :=
+  let rec go (xs : List α) (yes : Ctx (List α)) (no : Ctx (List α)) : List α × List α :=
+    match xs with
+    | [] => (yes ++. [], no ++. [])
+    | x :: xs =>
+      if p x then
+        go xs (CCtx.compose yes (cctx ys => x :: ys)) no
+      else
+        go xs yes (CCtx.compose no (cctx ys => x :: ys))
+  go xs CCtx.empty CCtx.empty
+
+/--
+Split a list into groups. Whenever we encounter an element that satisfies `p`,
+we start a new group. Otherwise, we add the element to the current group.
+-/
+private def split {α : Type u} (xs : List α) (p : α → Bool) : List (List α) :=
+  let rec go (xs : List α) (current : Ctx (List α)) (all : Ctx (List (List α))) : List (List α) :=
+    match xs with
+    | [] => all ++. [current ++. []]
+    | x :: xs =>
+      if p x then
+        go xs (cctx ys => x :: ys) (CCtx.compose all (cctx ys => (current ++. []) :: ys))
+      else
+        go xs (CCtx.compose current (cctx ys => x :: ys)) all
+  go xs CCtx.empty CCtx.empty
+
+/--
+Map over a binary tree: finish the left subtree, then continue into the right
+under `bin l' □` (Koka `tmap` / paper benchmark pattern).
+-/
+private def tmap (t : Tree) (f : Nat → Nat) : Tree :=
+  let rec go (t : Tree) (acc : Ctx Tree) : Tree :=
+    match t with
+    | .leaf n => acc ++. .leaf (f n)
+    | .bin l r =>
+      go r (CCtx.compose acc (cctx t => .bin (go l CCtx.empty) t))
+  go t CCtx.empty
+
 /-- Exercise unsaturated `toFun` (Lean PAP) with a non-closed context. -/
 private def toFunMulti (n : Nat) : List Nat × List Nat :=
   let f := (cctx xs => n :: xs).toFun
@@ -130,6 +169,26 @@ public def run : IO Unit := do
   assertEq "tree nested"
     ((cctx t => .bin (.bin t (.leaf 2)) (.leaf 3)) ++. .leaf 1)
     (Tree.bin (.bin (.leaf 1) (.leaf 2)) (.leaf 3))
+  assertEq "tmap leaf"
+    (tmap (.leaf 3) (· + 1)) (.leaf 4)
+  assertEq "tmap bin"
+    (tmap (.bin (.leaf 1) (.bin (.leaf 2) (.leaf 3))) (· * 10))
+    (.bin (.leaf 10) (.bin (.leaf 20) (.leaf 30)))
+  assertEq "partition empty"
+    (partition ([] : List Nat) (· % 2 == 0)) (([], []))
+  assertEq "partition odds evens"
+    (partition [1, 2, 3, 4, 5] (· % 2 == 0)) ([2, 4], [1, 3, 5])
+  assertEq "partition all yes"
+    (partition [2, 4, 6] (· % 2 == 0)) ([2, 4, 6], [])
+  assertEq "partition all no"
+    (partition [1, 3, 5] (· % 2 == 0)) ([], [1, 3, 5])
+  assertEq "split empty"
+    (split ([] : List Nat) (· == 0)) [[]]
+  assertEq "split on zero"
+    (split [1, 2, 0, 3, 4, 0, 5] (· == 0))
+    [[1, 2], [0, 3, 4], [0, 5]]
+  assertEq "split no separator"
+    (split [1, 2, 3] (· == 0)) [[1, 2, 3]]
   assertEq "share apply cons"
     (testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
   assertEq "share apply compose"
