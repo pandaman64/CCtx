@@ -1,115 +1,139 @@
 module
 
 /-!
-First-class constructor context (Minamide tuple).
+# First-class constructor contexts
 
-**Logical model:** `CCtx α β` is a wrapper around a function `β → α`
-(like `Array` wraps `List`). `apply` is application, `compose` is `∘`,
-`empty` is `id`. The constructor `ofFun` is private; build values with
-`empty`, `compose` / `++`, or `cctx` (preferred). Equational lemmas live in
-`Cctx.Lemmas`.
+A constructor context represents a value with one distinguished hole. Filling
+the hole produces the complete value.
 
-**Runtime:** values are Minamide tuples implemented in C (`c/lean_cctx.c`).
-Operations, `internalMk`, and `toFun` are `@[extern]` with Lean bodies used by
-the kernel. Exclusive contexts update the hole in place (O(1)); shared
-contexts are path-copied by walking a per-node path index stored in the last
-byte of each path node's size-class allocation.
+Constructor contexts are useful for writing tail-recursive functions that
+incrementally build constructor applications. For example,
 
-**Path-index layout cost:** Lean has no spare header field like Koka's
-`_field_idx`, so each path node is cloned with a trailing path-index byte at
-the end of its size class. That often makes nodes one size class larger than a
-normal Lean constructor of the same shape, and `apply` leaves that layout on
-the result spine. Adopt sizes from the source slot then `+1`, so when the Lean
-object already had alignment pad we may bump an extra size class. Path bytes
-also affect `sharecommon` (ctors compare the whole slot). These are
-representation costs, not semantic bugs.
+```lean
+cctx xs => 1 :: 2 :: xs
+```
 
-`toFun` is a def (not a structure projection) so LCNF keeps the extern call;
-its C implementation is apply. Prefer `apply` / `++.` and `compose` / `++` in
-programs; use `toFun` for the logical denotation and equational reasoning.
-Partial `c.toFun` is a Lean PAP and path-copies on reuse.
+represents the list prefix `[1, 2]` with a hole for its tail.
 
-`internalMk` is the elaborator/`cctx` frame constructor. Prefer `cctx`.
+Logically, `CCtx α β` denotes a function `β → α`. The main operations follow
+this model:
 
-**Unique linear chain:** constructors on the path from `res` to the hole must
-stay exclusively owned through `res` (siblings may be shared). The public API
-does not expose path nodes. See the spine invariant comment in `lean_cctx.c`.
+* `CCtx.empty` is the identity context.
+* `c ++. x` fills the hole of `c` with `x`.
+* `c₁ ++ c₂` places `c₂` in the hole of `c₁`.
+* `cctx hole => body` constructs a context from constructor applications.
+
+At runtime, a constructor context is represented by a Minamide tuple: the
+partially constructed value together with the location of its hole. Applying
+or composing contexts takes constant time when they are used linearly. Reusing
+a context requires copying the constructor path to its hole.
+
+Import `Cctx` for the complete API, including the `cctx` syntax and the
+equational lemmas in `Cctx.Lemmas`.
 -/
 
 public section
 
 /--
-Constructor context with result type `α` and hole type `β`.
+A first-class constructor context with result type `α` and hole type `β`.
 
-Logically a function `β → α`. Construct with `empty`, `compose` / `++`, or `cctx`.
+A value of type `CCtx α β` represents a value of type `α` with one hole of
+type `β`. Logically, it denotes a function `β → α`.
+
+Use `c ++. x` to fill the hole and `c₁ ++ c₂` to compose contexts. Constructor
+contexts are normally created using `cctx`:
+
+```lean
+cctx xs => 1 :: 2 :: xs
+```
+
+The hole must occur exactly once. Every expression on the nonempty path from
+the body to the hole must be an inductive constructor application. The hole
+type must also have a boxed runtime representation.
+
+At runtime, a constructor context is represented by a Minamide tuple: the
+partially constructed value together with the location of its hole. Filling or
+composing contexts takes constant time when they are used linearly. If a
+context is reused, the constructor path to the hole is copied.
 -/
 structure CCtx (α : Type u) (β : Type v) where
   private ofFun ::
   /-- Logical denotation of a constructor context as a function. -/
   private den : β → α
 
-/-- Homogeneous constructor context. -/
+/--
+A homogeneous constructor context, whose result and hole have the same type.
+-/
 abbrev Ctx (α : Type u) := CCtx α α
 
 namespace CCtx
 
 /--
-Denotation as a function. At runtime, `lean_cctx_to_fun` is apply (arity 2).
+Returns the logical denotation of a constructor context as a function.
 
-Prefer `apply` / `++.` and `compose` / `++` in programs. Use `toFun` for logic
-and lemmas. Partial `c.toFun` is a Lean PAP; multiple applications path-copy.
-
-Implemented as a def (not a structure projection): LCNF unfolds non-builtin
-projections and would ignore `@[extern]` on a field accessor.
+Use `toFun` for specifications and equational reasoning. In executable code,
+prefer `apply` / `++.` and `compose` / `++`, which make the intended linear use
+of the context explicit.
 -/
 @[extern "lean_cctx_to_fun"]
 def toFun {α : Type u} {β : Type v} (c : CCtx α β) : β → α :=
   c.den
 
-/-- Empty context (`cctx hole => hole`). Logically `id`. -/
+/--
+The empty constructor context (`cctx hole => hole`).
+
+It denotes the identity function: filling it with `x` returns `x`. It is also
+the identity element for context composition.
+-/
 @[extern "lean_cctx_empty"]
 def empty {α : Type u} : CCtx α α := ofFun id
 
-/-!
-## Frame constructor (`internalMk`)
-
-`internalMk holeIdx f` builds a one-frame context whose denotation is `f`
-(`toFun (internalMk holeIdx f) = f`). `holeIdx` is the **boxed object slot**
-of the hole (the LCNF `CtorFieldInfo.object i` index), not the source field
-index; the runtime uses it as the path index after applying `f` to a hole
-sentinel.
-
-Prefer the `cctx` elaborator. Example (`List.cons` hole at boxed slot `1`):
-`internalMk 1 (fun hole => head :: hole)` ≋ `cctx hole => head :: hole`.
--/
-
 /--
-Elaborator-facing one-frame constructor. Prefer `cctx`.
+Unsafe low-level frame constructor used by the `cctx` elaborator.
 
-`holeIdx` is the boxed object slot of the hole.
+Do not call directly. `f` must construct exactly one constructor frame in
+which the hole occurs exactly once, at the boxed object slot `holeIdx`.
+Violating this invariant can cause memory unsafety in compiled code.
 -/
 @[extern "lean_cctx_mk"]
 def internalMk {α : Type u} {β : Type v}
     (holeIdx : USize) (f : β → α) : CCtx α β :=
   ofFun f
 
-/-- Plug `x` into the hole; consumes the context. Logically function application. -/
+/--
+Fills the hole of `c` with `x`, producing a value of the context's result type.
+
+Usually written `c ++. x`.
+
+```lean
+(cctx xs => 1 :: 2 :: xs) ++. [3, 4] = [1, 2, 3, 4]
+```
+-/
 @[extern "lean_cctx_apply"]
 def apply {α : Type u} {β : Type v} (c : CCtx α β) (x : β) : α :=
   c.toFun x
 
-/-- Compose; consumes both. Logically function composition. Normally via `++`. -/
+/--
+Composes two constructor contexts by placing `c₂` in the hole of `c₁`.
+
+Usually written `c₁ ++ c₂`. Logically, its denotation is
+`c₁.toFun ∘ c₂.toFun`.
+
+```lean
+((cctx xs => 1 :: xs) ++ (cctx xs => 2 :: xs)) ++. [3] = [1, 2, 3]
+```
+-/
 @[extern "lean_cctx_compose"]
 def compose {α : Type u} {β : Type v} {γ : Type w}
     (c1 : CCtx α β) (c2 : CCtx β γ) : CCtx α γ :=
   ofFun (c1.toFun ∘ c2.toFun)
 
-/-- Heterogeneous append: `c1 ++ c2` is `compose`. Apply stays `++.`. -/
+/-- Implements `c₁ ++ c₂` as `CCtx.compose c₁ c₂`. -/
 instance {α : Type u} {β : Type v} {γ : Type w} :
     HAppend (CCtx α β) (CCtx β γ) (CCtx α γ) where
   hAppend := compose
 
 end CCtx
 
-/-- Apply context: `c ++. x`. Composition uses `++` (`HAppend`). -/
+/-- `c ++. x` fills the hole of constructor context `c` with `x`. -/
 infixr:65 " ++. " => CCtx.apply

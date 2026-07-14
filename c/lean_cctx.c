@@ -256,6 +256,22 @@ LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) 
     }
 }
 
+/*
+ * CCtx.toFun is deliberately declared in Lean as
+ *
+ *   def toFun (c : CCtx α β) : β → α := c.den
+ *
+ * rather than as a structure projection. LCNF unfolds non-builtin projections,
+ * which would bypass the @[extern] implementation.
+ *
+ * Although the Lean declaration appears to take one value argument and return
+ * a function, the compiler eta-expands the function-valued result. Its native
+ * extern ABI therefore has arity two and receives both `c` and `x`; the type
+ * arguments are erased. A saturated call `c.toFun x` reaches this entry point
+ * directly. A partial application `c.toFun` is represented by a Lean PAP that
+ * captures `c` and eventually invokes the same entry point. Reusing that PAP
+ * shares the context, so lean_cctx_apply takes its path-copy branch.
+ */
 LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
     return lean_cctx_apply(c, x);
 }
