@@ -11,12 +11,12 @@ Like `Array` (logically a `List` wrapper, packed array at runtime), `CCtx α β`
 | `empty` | `id` | `lean_box(0)` |
 | `apply` / `++.` | function application | exclusive: O(1) in-place fill; shared: O(N) path-copy |
 | `compose` | `∘` | exclusive: O(1) link; shared: path-copy then link |
-| `mk holeIdx f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index `holeIdx` |
+| `internalMk holeIdx f` | `⟨f⟩` (`toFun = f`) | evaluate `f(sentinel)`, clone with path index at slot end |
 | `toFun` | denotation | `lean_cctx_to_fun` = apply; partial `c.toFun` is a Lean PAP (shared → path-copy) |
 
-`cctx` elaborates to `mk`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `mk`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info; boxed holes pass their **object slot** as `holeIdx`. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
+`cctx` elaborates to `internalMk`/`compose`/`empty`, passing a denotation `f` that matches each constructor frame. Before emitting `internalMk`, the elaborator consults `Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with ctor name, field index, and IR field info; boxed holes pass their **object slot** as `holeIdx`. The kernel uses the Lean bodies; compiled code uses C, which applies `f` to build the real constructor layout (including unboxed scalar siblings).
 
-Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong `f` makes proofs diverge from runtime, same class of bug as a wrong `Array` extern.
+Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong `f` makes proofs diverge from runtime, same class of bug as a wrong `Array` extern. Prefer `cctx`.
 
 ## Runtime semantics
 
@@ -25,15 +25,18 @@ Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong
 | `res` exclusive (`lean_is_exclusive`) | Fill the hole **in place** (constant time) |
 | `res` shared / persistent / MT | **Path-copy** the spine using per-node path indices, then fill the hole on the copy |
 
-This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC==0` is persistent and must be copied). Path indices live in the last byte of each path-node allocation (past any real scalars / padding), so unique apply/compose never walk a flat path array.
+This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC==0` is persistent and must be copied). Path indices live in the last byte of each path node's size-class allocation (Lean heap ctors do not store requested scalar size in the header). Unique apply/compose never walk a flat path array.
+
+**Layout costs (representation, not semantic bugs):** Lean has no spare header field like Koka's `_field_idx`, so path nodes are often one size class larger than a normal Lean constructor of the same shape, and `apply` leaves that layout on the result spine. Adopt sizes from the source slot then `+1`, so when the Lean object already had alignment pad we may bump an extra size class. Path bytes also affect `sharecommon` (ctors compare the whole slot).
 
 ## API
 
 ```lean
 import Cctx
 
--- Constructor `ofFun` is private; build with empty / mk / compose / cctx.
--- `toFun` is a public @[extern] def (like Array.toList); runtime is apply / PAP.
+-- Constructor `ofFun` is private; build with empty / compose / cctx.
+-- Prefer `cctx` over `internalMk`.
+-- `toFun` is for logic; use `apply` / `++.` in programs.
 CCtx α β
 Ctx α                          -- abbrev for CCtx α α
 
@@ -43,19 +46,19 @@ cctx xs => x :: y :: xs
 cctx t  => .bin (.bin t t') t''
 
 CCtx.empty : CCtx α α
-CCtx.mk holeIdx f             -- boxed object slot + denotation; runtime applies `f`
+CCtx.internalMk holeIdx f     -- elaborator-facing; prefer `cctx`
 CCtx.apply / (++.)            -- plug value into hole; consumes context
 CCtx.compose                  -- concatenate contexts; consumes both
-CCtx.toFun                    -- denotation; `c.toFun` is PAP, `c.toFun x` is apply
+CCtx.toFun                    -- denotation / lemmas; programs should use apply
 
--- Equational API (Cctx.Lemmas): toFun_empty, toFun_mk, toFun_compose,
--- apply_def, apply_empty, apply_compose, ext' / toFun_inj
+-- Equational API (Cctx.Lemmas): toFun_empty, toFun_internalMk, toFun_compose,
+-- apply_def, apply_empty, apply_compose, ext / toFun_inj
 ```
 
 `holeIdx` is the **boxed object slot** of the hole (LCNF `CtorFieldInfo.object i`),
 not necessarily the source field index when unboxed siblings are present.
 Example: `List.cons` has a boxed hole at slot `1`, so
-`mk 1 (fun hole => head :: hole)`.
+`internalMk 1 (fun hole => head :: hole)`.
 
 ```lean
 def mapTd (xs : List α) (f : α → β) : List β :=
@@ -68,20 +71,23 @@ def mapTd (xs : List α) (f : α → β) : List β :=
 
 ## Ownership
 
-- `apply` / `compose` / `toFun` **consume** their context arguments when fully applied.
+- `apply` / `compose` / fully-applied `toFun` **consume** their context arguments.
 - `c.toFun` (unsaturated) is a Lean PAP over the handle; each application uses
-  `apply` (shared captures path-copy). Prefer `apply` / `++.` when you do not
-  need the reusable function.
+  `apply` (shared captures path-copy). Prefer `apply` / `++.` in programs;
+  use `toFun` for the logical denotation.
 - Hole slots hold an internal C sentinel (never constructed as a Lean term); overwriting them does not `dec` the old value.
 - `holePtr` is a weak address; it is only valid while `res` is alive.
 - Unboxed/scalar holes are unsupported (rejected by the elaborator via LCNF layout; also rejected by the C runtime).
 
 ## Preconditions / UB
 
-Unchecked preconditions of `mk`:
+Unchecked preconditions of `internalMk`:
 
 - denotation `f` builds the intended constructor frame when applied to the hole
 - `holeIdx` is the boxed object slot where that hole lives
+
+Spine invariant: path nodes are owned only through the context handle. The
+public Lean API does not expose them.
 
 ## Runtime representation
 
@@ -91,10 +97,11 @@ Non-empty contexts are a small Lean ctor owned by C:
 - scalar: weak hole address
 
 Empty contexts are `lean_box(0)`. Each path node stores the next boxed field
-index in the last byte of its allocation. Shared copies follow those indices.
+index in the last byte of its size-class allocation. Shared copies follow those
+indices.
 
-Closed terms that use `apply`/`compose` are fine: Lean marks them persistent via
-`lean_obj_once`, and the runtime path-copies when `res` is not exclusive.
+Closed / persistent contexts take the shared path-copy branch when `res` is
+not exclusive (`lean_is_exclusive` is false for persistent and MT objects).
 
 ## Build & test
 

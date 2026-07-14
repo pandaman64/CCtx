@@ -11,7 +11,7 @@ The hole binder must appear exactly once in `body`. The path from the root of
 `body` to the hole must be inductive constructor applications; sibling fields
 may be arbitrary terms (including unboxed scalars). The hole itself must have a
 boxed runtime representation (checked via `Lean.Compiler.LCNF.getCtorLayout`).
-Elaborates to `CCtx.empty`, `CCtx.mk`, and `CCtx.compose`.
+Elaborates to `CCtx.empty`, `CCtx.internalMk`, and `CCtx.compose`.
 -/
 
 open Lean Meta Elab Term
@@ -90,8 +90,8 @@ private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     mkLambdaFVars #[holeVal] body
 
 /--
-Peel a constructor spine from `e` down to `hole`, emitting `empty` / `mk` /
-`compose`. Sibling fields must not contain `hole`.
+Peel a constructor spine from `e` down to `hole`, emitting `empty` /
+`internalMk` / `compose`. Sibling fields must not contain `hole`.
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   let e ← whnf e
@@ -117,7 +117,8 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
     let holeIdxE := toExpr (USize.ofNat objSlot)
-    let frame ← mkAppOptM ``CCtx.mk #[some resultTy, some holeFieldTy, some holeIdxE, some f]
+    let frame ← mkAppOptM ``CCtx.internalMk
+      #[some resultTy, some holeFieldTy, some holeIdxE, some f]
     if (← whnf inner).isAppOf ``CCtx.empty then
       return frame
     else

@@ -43,9 +43,9 @@ theorem toFun_compose {α : Type u} {β : Type v} {γ : Type w}
     (compose c1 c2).toFun = c1.toFun ∘ c2.toFun := (rfl)
 
 @[simp, grind =]
-theorem toFun_mk {α : Type u} {β : Type v}
+theorem toFun_internalMk {α : Type u} {β : Type v}
     (holeIdx : USize) (f : β → α) :
-    (mk holeIdx f).toFun = f := (rfl)
+    (internalMk holeIdx f).toFun = f := (rfl)
 
 /-- `cctx` elaborates so the denotation matches the body. -/
 example : (cctx xs => 1 :: xs).toFun = fun xs => 1 :: xs := by simp

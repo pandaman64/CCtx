@@ -7,6 +7,23 @@ import Cctx.Elab
 
 namespace Cctx.Tests
 
+/--
+Test helper: force the shared/copy path of `apply` without leaking.
+Not part of the public library API.
+-/
+@[extern "lean_cctx_test_share_apply"]
+private def testShareApply {α : Type u} {β : Type v} (c : CCtx α β) (x : β) : α :=
+  CCtx.apply c x
+
+/--
+Test helper: force shared `compose` (both spines) without leaking.
+Not part of the public library API.
+-/
+@[extern "lean_cctx_test_share_compose"]
+private def testShareCompose {α : Type u} {β : Type v} {γ : Type w}
+    (c1 : CCtx α β) (c2 : CCtx β γ) : CCtx α γ :=
+  CCtx.compose c1 c2
+
 private def assertEq {α} [BEq α] [ToString α] (label : String) (got expected : α) : IO Unit := do
   if got == expected then
     IO.println s!"ok  {label}"
@@ -79,6 +96,22 @@ private def toFunStoredInList (n : Nat) : List Nat :=
   | f :: _ => callFun f [9, 8]
   | [] => []
 
+/-- Shared compose then apply (exercises path-copy of both spines). -/
+private def shareComposeApply : List Nat :=
+  testShareCompose (cctx xs => 1 :: xs) (cctx ys => 2 :: ys) ++. [3]
+
+/-- Shared compose across mixed layouts. -/
+private def shareComposeNest : Nest :=
+  testShareCompose
+    (cctx n => Nest.wrap 1 n 2)
+    (cctx xs => Nest.tip xs) ++. [3, 4]
+
+/-- Reuse a composed context via shared apply. -/
+private def shareApplyAfterCompose : List Nat :=
+  testShareApply
+    (CCtx.compose (cctx xs => 1 :: xs) (cctx ys => 2 :: ys))
+    [3]
+
 public def run : IO Unit := do
   IO.println "start"
   assertEq "empty" ((cctx xs => xs) ++. [1, 2]) [1, 2]
@@ -98,9 +131,11 @@ public def run : IO Unit := do
     ((cctx t => .bin (.bin t (.leaf 2)) (.leaf 3)) ++. .leaf 1)
     (Tree.bin (.bin (.leaf 1) (.leaf 2)) (.leaf 3))
   assertEq "share apply cons"
-    (CCtx.testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
+    (testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
   assertEq "share apply compose"
-    (CCtx.testShareApply (cctx xs => 1 :: 2 :: xs) []) [1, 2]
+    (testShareApply (cctx xs => 1 :: 2 :: xs) []) [1, 2]
+  assertEq "share compose apply" shareComposeApply [1, 2, 3]
+  assertEq "share apply after compose" shareApplyAfterCompose [1, 2, 3]
 
   -- Scalar siblings; hole is boxed `List Nat` (source index ≠ boxed slot for `mid`).
   assertEq "mixed mid"
@@ -117,10 +152,10 @@ public def run : IO Unit := do
     (Mixed.wide 1 f32_2_25 [7] 3 4 5 (USize.ofNat 6))
 
   assertEq "share mixed mid"
-    (CCtx.testShareApply (cctx xs => Mixed.mid 7 xs 99) [1, 2])
+    (testShareApply (cctx xs => Mixed.mid 7 xs 99) [1, 2])
     (Mixed.mid 7 [1, 2] 99)
   assertEq "share mixed wide"
-    (CCtx.testShareApply
+    (testShareApply
       (cctx xs => Mixed.wide 1 f32_2_25 xs 3 4 5 (USize.ofNat 6)) [7])
     (Mixed.wide 1 f32_2_25 [7] 3 4 5 (USize.ofNat 6))
 
@@ -133,8 +168,10 @@ public def run : IO Unit := do
       (cctx xs => Nest.tip xs) ++. [3, 4])
     (Nest.wrap 1 (.tip [3, 4]) 2)
   assertEq "share nest"
-    (CCtx.testShareApply (cctx xs => Nest.wrap 9 (.tip xs) 11) [1, 2])
+    (testShareApply (cctx xs => Nest.wrap 9 (.tip xs) 11) [1, 2])
     (Nest.wrap 9 (.tip [1, 2]) 11)
+  assertEq "share compose nest" shareComposeNest
+    (Nest.wrap 1 (.tip [3, 4]) 2)
 
   -- toFun: extern is apply; unsaturated toFun is a Lean PAP.
   assertEq "toFun once"
@@ -158,6 +195,12 @@ public def run : IO Unit := do
   assertEq "deep compose 128"
     (deepCons 128)
     ((List.range 128).reverse)
+
+  -- Identity / empty-edge compose after sharing.
+  assertEq "share compose empty left"
+    (testShareCompose (cctx xs => xs) (cctx ys => 9 :: ys) ++. []) [9]
+  assertEq "share compose empty right"
+    (testShareCompose (cctx xs => 9 :: xs) (cctx ys => ys) ++. []) [9]
 
   IO.println "all tests passed"
 

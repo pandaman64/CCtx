@@ -1,9 +1,8 @@
 #include "lean_cctx.h"
 #include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <assert.h>
 
+/* Development invariants (stripped under NDEBUG), same style as lean.h. */
 #define lean_cctx_assert(x) assert(x)
 
 /*
@@ -14,22 +13,31 @@
  *
  * Empty CCtx: lean_box(0)
  *
- * Each constructor on the path from `res` to the hole stores the next boxed
- * field index in the last byte of its allocation
- * (`*((uint8_t*)o + lean_object_byte_size(o) - 1)`). That byte sits past any
- * real unboxed scalar fields / padding. Unique apply/compose never read it;
- * shared path-copy walks it Koka-style.
+ * Path index: each constructor on the path from `res` to the hole stores the
+ * next boxed field index in the last byte of its size-class allocation
+ * (`*((uint8_t*)o + lean_object_byte_size(o) - 1)`). Lean heap ctors do not
+ * record the requested scalar size in the header, so path-copy recovers the
+ * index from the slot end. Unique apply/compose never read it; shared
+ * path-copy walks it Koka-style.
+ *
+ * Representation costs (not semantic bugs):
+ * - Path nodes are often one size class larger than a normal Lean constructor
+ *   of the same shape; apply leaves that layout on the result spine (Lean has
+ *   no spare header field like Koka's `_field_idx`).
+ * - Adopt sizes from `lean_object_byte_size` (slot) then +1, so when the Lean
+ *   source already had alignment pad we may bump an extra size class.
+ * - Path bytes sit in the size-class trailing region and affect sharecommon
+ *   (ctors memcmp the whole slot) the same way as the size-class cost above.
  *
  * Hole sentinel lives only inside C-owned path nodes; Lean never constructs
  * values containing it. Overwriting the hole does not `dec` the sentinel.
  *
  * Spine invariant (Leijen & Lorenzen "unique linear chain"): constructors
  * along the path from `res` to the hole are owned solely through `res` and
- * must not be aliased elsewhere. Exclusive apply/compose only test
- * lean_is_exclusive(res); mid-spine sharing would make the weak hole
- * pointer and in-place update unsound. Non-path (sibling) fields may be
- * shared freely. Keep mk / compose establishing this chain, and never
- * expose path nodes as ordinary Lean values.
+ * must not be aliased elsewhere. The public Lean API does not expose path
+ * nodes. Exclusive apply/compose only test lean_is_exclusive(res); mid-spine
+ * sharing would make the weak hole pointer and in-place update unsound.
+ * Non-path (sibling) fields may be shared freely.
  */
 
 static lean_object * g_cctx_hole = NULL;
@@ -99,8 +107,7 @@ static lean_object * lean_ctor_clone_with_path_idx(lean_object * o, uint8_t path
     unsigned src_scalar_sz = (unsigned)(sz - scalar_offset);
     unsigned dst_scalar_sz = src_scalar_sz + 1;
     if (dst_scalar_sz >= LEAN_MAX_CTOR_SCALARS_SIZE) {
-        fprintf(stderr, "lean_cctx: constructor scalar area too large for path index\n");
-        abort();
+        lean_internal_panic("lean_cctx: constructor scalar area too large for path index");
     }
     lean_object * c = lean_alloc_ctor(tag, num_objs, dst_scalar_sz);
     for (unsigned i = 0; i < num_objs; i++) {
@@ -136,6 +143,28 @@ static lean_object * lean_ctor_shallow_copy(lean_object * o) {
     return c;
 }
 
+#ifndef NDEBUG
+/* Exclusive-path debug check: every node on res→hole is uniquely owned. */
+static void lean_cctx_debug_check_unique_spine(lean_object * res, lean_object ** holeptr) {
+    lean_object * cur = res;
+    for (;;) {
+        lean_cctx_assert(lean_is_ctor(cur));
+        lean_cctx_assert(lean_is_exclusive(cur));
+        unsigned field = lean_cctx_get_path_idx(cur);
+        lean_cctx_assert(field < lean_ctor_num_objs(cur));
+        if (lean_ctor_obj_cptr(cur) + field == holeptr) {
+            break;
+        }
+        cur = lean_ctor_get(cur, field);
+    }
+}
+#else
+static inline void lean_cctx_debug_check_unique_spine(lean_object * res, lean_object ** holeptr) {
+    (void)res;
+    (void)holeptr;
+}
+#endif
+
 /*
  * Turn the constructor returned by `f(sentinel)` into an exclusive path node:
  * clone with trailing path index = `holeIdx`, then drop the temporary.
@@ -143,16 +172,13 @@ static lean_object * lean_ctor_shallow_copy(lean_object * o) {
  */
 static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) {
     if (!lean_is_ctor(built)) {
-        fprintf(stderr, "lean_cctx: denotation did not return a constructor\n");
-        abort();
+        lean_internal_panic("lean_cctx: denotation did not return a constructor");
     }
     unsigned n = lean_ctor_num_objs(built);
     if (holeIdx >= n || lean_ctor_get(built, holeIdx) != g_cctx_hole) {
-        fprintf(stderr,
-                "lean_cctx: holeIdx %zu is not a boxed hole slot "
-                "(num_objs=%u; unboxed/scalar holes are unsupported)\n",
-                holeIdx, n);
-        abort();
+        lean_internal_panic(
+            "lean_cctx: holeIdx is not a boxed hole slot "
+            "(unboxed/scalar holes are unsupported)");
     }
     uint8_t slot = (uint8_t)holeIdx;
     lean_object * res = lean_ctor_clone_with_path_idx(built, slot);
@@ -222,6 +248,7 @@ LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) 
     lean_dec(c);
 
     if (lean_is_exclusive(res)) {
+        lean_cctx_debug_check_unique_spine(res, (lean_object **)(uintptr_t)hole);
         *((lean_object **)(uintptr_t)hole) = child;
         return res;
     } else {
@@ -267,5 +294,23 @@ LEAN_EXPORT lean_object * lean_cctx_test_share_apply(lean_object * c, lean_objec
     lean_inc(res); /* force shared; spare ref cleaned up after apply */
     lean_object * result = lean_cctx_apply(c, child);
     lean_dec(res);
+    return result;
+}
+
+LEAN_EXPORT lean_object * lean_cctx_test_share_compose(lean_object * c1, lean_object * c2) {
+    lean_cctx_ensure_init();
+    lean_object * spare1 = NULL;
+    lean_object * spare2 = NULL;
+    if (!lean_cctx_is_empty(c1)) {
+        spare1 = lean_cctx_get_res(c1);
+        lean_inc(spare1);
+    }
+    if (!lean_cctx_is_empty(c2)) {
+        spare2 = lean_cctx_get_res(c2);
+        lean_inc(spare2);
+    }
+    lean_object * result = lean_cctx_compose(c1, c2);
+    if (spare1 != NULL) lean_dec(spare1);
+    if (spare2 != NULL) lean_dec(spare2);
     return result;
 }
