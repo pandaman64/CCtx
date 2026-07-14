@@ -261,10 +261,24 @@ public def run : IO Unit := do
 
 end Cctx.Tests
 
-/-! Scalar-hole diagnostic (elaborator rejects non-object holes via LCNF layout). -/
+/-!
+Elaborator failure diagnostics (`#guard_msgs`).
+
+Covers each `cctx` throw site: non-object LCNF fields, hole occurrence count,
+non-constructor paths, hole lost under constructors, and non-`CCtx` expected type.
+-/
 
 private inductive ScalarHole where
   | mk : UInt8 → ScalarHole
+
+private inductive USizeHole where
+  | mk : USize → USizeHole
+
+private inductive FloatHole where
+  | mk : Float → FloatHole
+
+private inductive BinHole where
+  | mk : Nat → Nat → BinHole
 
 /--
 error: context hole at field 0 of `_private.Cctx.Test.0.ScalarHole.mk` is not a boxed object field
@@ -275,3 +289,56 @@ only boxed holes are supported
 -/
 #guard_msgs in
 example : CCtx ScalarHole UInt8 := cctx x => ScalarHole.mk x
+
+/--
+error: context hole at field 0 of `_private.Cctx.Test.0.USizeHole.mk` is not a boxed object field
+  usize slot 0
+Lean type:
+  USize
+only boxed holes are supported
+-/
+#guard_msgs in
+example : CCtx USizeHole USize := cctx x => USizeHole.mk x
+
+/--
+error: context hole at field 0 of `_private.Cctx.Test.0.FloatHole.mk` is not a boxed object field
+  scalar size=8 offset=0 : Float
+Lean type:
+  Float
+only boxed holes are supported
+-/
+#guard_msgs in
+example : CCtx FloatHole Float := cctx x => FloatHole.mk x
+
+/--
+error: context hole `xs` must appear exactly once (appeared 0 time(s))
+-/
+#guard_msgs in
+example : CCtx (List Nat) (List Nat) := cctx xs => [1, 2]
+
+/--
+error: context hole `t` must appear exactly once (appeared 2 time(s))
+-/
+#guard_msgs in
+example : CCtx BinHole Nat := cctx t => BinHole.mk t t
+
+/--
+error: path to hole must be constructor applications, got
+  xs.append [1]
+-/
+#guard_msgs in
+example : CCtx (List Nat) (List Nat) := cctx xs => List.append xs [1]
+
+/--
+error: hole does not occur under constructor `List.nil`
+-/
+#guard_msgs in
+example : CCtx (List Nat) (List Nat) := cctx xs => (fun _ => ([] : List Nat)) xs
+
+/--
+error: expected type
+  Nat
+is not a constructor context `CCtx _ _`
+-/
+#guard_msgs in
+example : Nat := cctx xs => xs
