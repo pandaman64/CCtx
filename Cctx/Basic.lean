@@ -30,6 +30,14 @@ a context requires copying the constructor path to its hole.
 
 Import `Cctx` for the complete API, including the `cctx` syntax and the
 equational lemmas in `Cctx.Lemmas`.
+
+## References
+
+First-class constructor contexts are described by Leijen and Lorenzen in
+[Tail Recursion Modulo Context: An Equational Approach](https://dl.acm.org/doi/10.1145/3571233)
+(POPL 2023) and implemented in [Koka](https://github.com/koka-lang/koka).
+This library uses the hybrid approach from the paper: linearly used contexts
+are updated in place, while reused contexts have their constructor path copied.
 -/
 
 public section
@@ -47,9 +55,10 @@ contexts are normally created using `cctx`:
 cctx xs => 1 :: 2 :: xs
 ```
 
-The hole must occur exactly once. Every expression on the nonempty path from
-the body to the hole must be an inductive constructor application. The hole
-type must also have a boxed runtime representation.
+The body must contain exactly one hole, and only inductive constructor
+applications may enclose it. A body consisting solely of the hole creates the
+empty context. In a nonempty context, the hole type must have a boxed runtime
+representation.
 
 At runtime, a constructor context is represented by a Minamide tuple: the
 partially constructed value together with the location of its hole. Filling or
