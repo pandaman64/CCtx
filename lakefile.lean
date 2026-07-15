@@ -1,7 +1,7 @@
 import Lake
 open System Lake DSL
 
-package «Cctx»
+package «CCtx»
 
 input_file lean_cctx.c where
   path := "c" / "lean_cctx.c"
@@ -20,7 +20,7 @@ extern_lib liblean_cctx pkg := do
   buildStaticLib (pkg.staticLibDir / name) #[o]
 
 @[default_target]
-lean_lib Cctx where
+lean_lib CCtx where
   -- Build per-module shared libs so the interpreter can resolve `@[extern]`.
   precompileModules := true
 

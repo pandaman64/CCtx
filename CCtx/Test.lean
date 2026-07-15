@@ -1,14 +1,14 @@
 module
 
-import Cctx.Basic
-import Cctx.Elab
-import Cctx.Lemmas
-import all Cctx.Basic
+import CCtx.Basic
+import CCtx.Elab
+import CCtx.Lemmas
+import all CCtx.Basic
 import Lean.Util.ShareCommon
 
 /-! Correctness tests for first-class constructor contexts. -/
 
-namespace Cctx.Tests
+namespace CCtx.Tests
 
 /--
 Test helper: force the shared/copy path of `apply` without leaking.
@@ -434,7 +434,7 @@ public def run : IO Unit := do
 
   IO.println "all tests passed"
 
-end Cctx.Tests
+end CCtx.Tests
 
 /-!
 Elaborator failure diagnostics (`#guard_msgs`).
@@ -462,7 +462,7 @@ private opaque elabFailOpt : Option Nat
 private opaque elabFailMap : List Nat → List Nat
 
 /--
-error: context hole at field 0 of `_private.Cctx.Test.0.ScalarHole.mk` is not a boxed object field
+error: context hole at field 0 of `_private.CCtx.Test.0.ScalarHole.mk` is not a boxed object field
   scalar size=1 offset=0 : UInt8
 Lean type:
   UInt8
@@ -472,7 +472,7 @@ only boxed holes are supported
 example : CCtx ScalarHole UInt8 := cctx x => ScalarHole.mk x
 
 /--
-error: context hole at field 0 of `_private.Cctx.Test.0.USizeHole.mk` is not a boxed object field
+error: context hole at field 0 of `_private.CCtx.Test.0.USizeHole.mk` is not a boxed object field
   usize slot 0
 Lean type:
   USize
@@ -482,7 +482,7 @@ only boxed holes are supported
 example : CCtx USizeHole USize := cctx x => USizeHole.mk x
 
 /--
-error: context hole at field 0 of `_private.Cctx.Test.0.FloatHole.mk` is not a boxed object field
+error: context hole at field 0 of `_private.CCtx.Test.0.FloatHole.mk` is not a boxed object field
   scalar size=8 offset=0 : Float
 Lean type:
   Float

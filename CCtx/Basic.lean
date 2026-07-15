@@ -28,9 +28,6 @@ the partially constructed value and the location of its hole (Minamide tuple).
 Applying or composing contexts takes constant time when they are used linearly.
 Reusing a context requires copying the constructor path to its hole.
 
-Import `Cctx` for the complete API, including the `cctx` syntax and the
-equational lemmas in `Cctx.Lemmas`.
-
 ## References
 
 First-class constructor contexts are described by Leijen and Lorenzen in
@@ -77,9 +74,9 @@ abbrev Ctx (α : Type u) := CCtx α α
 
 /-- Registers the CCtx external class and hole sentinel. -/
 @[extern "lean_cctx_initialize"]
-private opaque initializeCctx : IO Unit
+private opaque initializeCCtx : IO Unit
 
-initialize initializeCctx
+initialize initializeCCtx
 
 namespace CCtx
 

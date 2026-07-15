@@ -1,8 +1,8 @@
 module
 
-public import Cctx.Basic
-public import Cctx.Elab
-import all Cctx.Basic
+public import CCtx.Basic
+public import CCtx.Elab
+import all CCtx.Basic
 
 /-!
 Equational lemmas from the logical model (`CCtx` ≃ function).

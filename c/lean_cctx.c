@@ -29,10 +29,14 @@
  *
  * Hole sentinel lives only inside C-owned path nodes; Lean never constructs
  * values containing it. Overwriting the hole does not `dec` the sentinel.
+ * `hole` is a weak address into `res`; it is valid only while that spine is
+ * alive (path-copy refreshes it when the spine is rewritten).
  *
  * External handles are terminal under shareCommon / shareCommon': the runtime
- * does not rewrite the weak hole pointer. CompactedRegion.save refuses
- * external objects.
+ * does not rewrite the weak hole pointer, so nested contexts keep a consistent
+ * `(res, hole)` pair. Path-node constructors that become ordinary Lean values
+ * after apply may still be share-commoned like any other ctor.
+ * CompactedRegion.save refuses graphs that contain external objects.
  *
  * Spine invariant (Leijen & Lorenzen "unique linear chain"): constructors
  * along the path from `res` to the hole are owned solely through `res` and
@@ -275,6 +279,14 @@ static lean_object * lean_cctx_copy_apply(lean_object * res, lean_object ** hole
     return cres;
 }
 
+/*
+ * Fill the hole with `child`, consuming the context handle.
+ *
+ * Exclusive `res` (lean_is_exclusive; Lean RC==1): O(1) in-place hole write.
+ * Shared / persistent / MT `res` (not exclusive; RC==0 is persistent): copy
+ * the constructor path using per-node path indices, then fill the copy.
+ * Matches Koka's hybrid cctx. Unique apply never walks a flat path array.
+ */
 LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) {
     lean_cctx_require_init();
     if (lean_cctx_is_empty(c)) {
@@ -315,6 +327,14 @@ LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
     return lean_cctx_apply(c, x);
 }
 
+/*
+ * Place `c2` in the hole of `c1`, consuming both handles.
+ *
+ * Empty `c2` returns `c1`. Otherwise: if `c2.res` is shared, path-copy it so
+ * the hole address points into an exclusive spine, then apply `c1` to that
+ * spine (itself exclusive or path-copied inside apply). Exclusive compose is
+ * O(1) linking; shared compose path-copies then links.
+ */
 LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) {
     lean_cctx_require_init();
     if (lean_cctx_is_empty(c2)) {

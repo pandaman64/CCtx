@@ -1,6 +1,6 @@
 module
 
-public meta import Cctx.Basic
+public meta import CCtx.Basic
 public meta import Lean
 public meta import Lean.Compiler.LCNF.ToImpureType
 
@@ -10,7 +10,17 @@ Term elaborator for constructor-context syntax `cctx hole => body`.
 The hole binder must appear exactly once in `body`. The path from the root of
 `body` to the hole must be inductive constructor applications; sibling fields
 may be arbitrary terms (including unboxed scalars). The hole itself must have a
-boxed runtime representation (checked via `Lean.Compiler.LCNF.getCtorLayout`).
+boxed runtime representation.
+
+Before emitting `CCtx.internalMk`, the elaborator consults
+`Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with the
+constructor name, source field index, and IR field info. Boxed holes pass their
+**object slot** (`CtorFieldInfo.object i`) as `holeIdx`, which may differ from
+the source field index when unboxed siblings are present. Each frame also
+receives a denotation `f` that matches that constructor application; the
+unchecked trust boundary of `internalMk` is that runtime and kernel agree on
+`f`. Prefer `cctx` over calling `internalMk` by hand.
+
 Elaborates to `CCtx.empty`, `CCtx.internalMk`, and `CCtx.compose`.
 -/
 

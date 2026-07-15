@@ -1,6 +1,6 @@
 module
 
-import Cctx.Test
+import CCtx.Test
 
 public def main : IO Unit :=
-  Cctx.Tests.run
+  CCtx.Tests.run
