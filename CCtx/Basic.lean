@@ -57,6 +57,9 @@ applications may enclose it. A body consisting solely of the hole creates the
 empty context. In a nonempty context, the hole type must have a boxed runtime
 representation.
 
+Unlike `fun`, which evaluates its body lazily when applied, `cctx` eagerly
+evaluates the values in the body when the context is built.
+
 At runtime, a non-empty constructor context is a Lean external object wrapping
 the partially constructed value and the location of its hole. Filling or
 composing contexts takes constant time when they are used linearly. If a
