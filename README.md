@@ -27,7 +27,7 @@ Trust boundary: `f` must match the intended constructor frame (unchecked). Wrong
 
 This matches Koka's hybrid cctx, with Lean RC thresholds (`RC==1` exclusive; `RC==0` is persistent and must be copied). Path indices live in the last byte of each path node's size-class allocation (Lean heap ctors do not store requested scalar size in the header). Unique apply/compose never walk a flat path array.
 
-**Layout costs (representation, not semantic bugs):** Lean has no spare header field like Koka's `_field_idx`, so path nodes are often one size class larger than a normal Lean constructor of the same shape, and `apply` leaves that layout on the result spine. Adopt sizes from the source slot then `+1`, so when the Lean object already had alignment pad we may bump an extra size class. Path bytes also affect `sharecommon` (ctors compare the whole slot).
+**Layout costs (representation, not semantic bugs):** Lean has no spare header field like Koka's `_field_idx`, so path nodes are often one size class larger than a normal Lean constructor of the same shape, and `apply` leaves that layout on the result spine. Adopt sizes from the source slot then `+1`, so when the Lean object already had alignment pad we may bump an extra size class. Path bytes on result spines also affect `sharecommon` (ctors compare the whole slot). Non-empty context *handles* are Lean external objects and are terminal under `shareCommon` / `shareCommon'`.
 
 ## API
 
@@ -91,14 +91,23 @@ public Lean API does not expose them.
 
 ## Runtime representation
 
-Non-empty contexts are a small Lean ctor owned by C:
+Non-empty contexts are a Lean **external object** wrapping a C payload:
 
-- `objs[0] = res` (path node cloned from Lean's real constructor)
-- scalar: weak hole address
+- `res`: path node cloned from Lean's real constructor
+- `hole`: weak address into that spine (valid only while `res` is alive)
 
 Empty contexts are `lean_box(0)`. Each path node stores the next boxed field
 index in the last byte of its size-class allocation. Shared copies follow those
 indices.
+
+The external class and persistent hole sentinel are registered by a Lean
+`initialize` in `Cctx.Basic` (module initializer), before any `cctx` / `apply`
+entry point runs.
+
+`shareCommon` / `shareCommon'` treat external handles as terminals, so nested
+contexts keep a consistent `(res, hole)` pair. Path-node constructors that become
+ordinary Lean values after `apply` may still be share-commoned like any other
+ctor. `CompactedRegion.save` refuses graphs that contain external objects.
 
 Closed / persistent contexts take the shared path-copy branch when `res` is
 not exclusive (`lean_is_exclusive` is false for persistent and MT objects).

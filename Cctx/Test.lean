@@ -4,6 +4,7 @@ import Cctx.Basic
 import Cctx.Elab
 import Cctx.Lemmas
 import all Cctx.Basic
+import Lean.Util.ShareCommon
 
 /-! Correctness tests for first-class constructor contexts. -/
 
@@ -136,6 +137,29 @@ private def toFunStoredInList (n : Nat) : List Nat :=
   match fs with
   | f :: _ => callFun f [9, 8]
   | [] => []
+
+/-- Wrapper used to exercise shareCommon over an outer ctor that nests `CCtx`. -/
+private structure CtxBox where
+  ctx : Ctx (List Nat)
+
+/-- Direct `shareCommon` on a context, then apply (external handle is terminal). -/
+private def shareCommonApply : List Nat :=
+  Lean.ShareCommon.shareCommon (cctx xs => 1 :: xs) ++. [2, 3]
+
+/-- `shareCommon'` on a context, then apply. -/
+private def shareCommonQuickApply : List Nat :=
+  ShareCommon.shareCommon' (cctx xs => 7 :: xs) ++. [8]
+
+/-- Nested: shareCommon on an outer structure containing a context. -/
+private def shareCommonNestedApply : List Nat :=
+  let b := Lean.ShareCommon.shareCommon { ctx := cctx xs => 1 :: 2 :: xs : CtxBox }
+  b.ctx ++. [3]
+
+/-- Capture a context in a Task and apply there (exercises MT foreach). -/
+private def taskApply : IO (List Nat) := do
+  let c : Ctx (List Nat) := cctx xs => 9 :: xs
+  let t ← IO.asTask (pure (c ++. [10]))
+  IO.ofExcept t.get
 
 /-- Shared compose then apply (exercises path-copy of both spines). -/
 private def shareComposeApply : List Nat :=
@@ -401,6 +425,12 @@ public def run : IO Unit := do
   assertEq "dlist cons/push/append"
     (DList.toList (DList.append (DList.cons 0 (DList.push DList.empty 1)) (DList.ofList [2, 3]))) [0, 1, 2, 3]
   assertEq "dlist empty" (DList.toList (∅ : DList Nat)) []
+
+  -- External handle survives shareCommon (terminal; hole pointer not rewritten).
+  assertEq "shareCommon apply" shareCommonApply [1, 2, 3]
+  assertEq "shareCommon' apply" shareCommonQuickApply [7, 8]
+  assertEq "shareCommon nested" shareCommonNestedApply [1, 2, 3]
+  assertEq "task apply" (← taskApply) [9, 10]
 
   IO.println "all tests passed"
 

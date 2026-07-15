@@ -1,4 +1,5 @@
 #include "lean_cctx.h"
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 
@@ -6,11 +7,8 @@
 #define lean_cctx_assert(x) assert(x)
 
 /*
- * Non-empty CCtx handle layout (Minamide tuple):
- *   lean_alloc_ctor(0, 1, sizeof(size_t))
- *     objs[0]              = res
- *     usize @ word index 1 = hole_addr (uintptr_t)
- *
+ * Non-empty CCtx handle: Lean external object wrapping
+ *   { lean_object * res; lean_object ** hole; }
  * Empty CCtx: lean_box(0)
  *
  * Path index: each constructor on the path from `res` to the hole stores the
@@ -26,11 +24,15 @@
  *   no spare header field like Koka's `_field_idx`).
  * - Adopt sizes from `lean_object_byte_size` (slot) then +1, so when the Lean
  *   source already had alignment pad we may bump an extra size class.
- * - Path bytes sit in the size-class trailing region and affect sharecommon
- *   (ctors memcmp the whole slot) the same way as the size-class cost above.
+ * - Path bytes sit in the size-class trailing region and affect sharecommon on
+ *   result spines (ctors memcmp the whole slot) the same way as above.
  *
  * Hole sentinel lives only inside C-owned path nodes; Lean never constructs
  * values containing it. Overwriting the hole does not `dec` the sentinel.
+ *
+ * External handles are terminal under shareCommon / shareCommon': the runtime
+ * does not rewrite the weak hole pointer. CompactedRegion.save refuses
+ * external objects.
  *
  * Spine invariant (Leijen & Lorenzen "unique linear chain"): constructors
  * along the path from `res` to the hole are owned solely through `res` and
@@ -40,37 +42,74 @@
  * Non-path (sibling) fields may be shared freely.
  */
 
+typedef struct {
+    lean_object * res;
+    lean_object ** hole;
+} lean_cctx_data;
+
 static lean_object * g_cctx_hole = NULL;
+static lean_external_class * g_cctx_class = NULL;
 static int g_cctx_initialized = 0;
 
-LEAN_EXPORT void lean_initialize_cctx(void) {
-    if (g_cctx_initialized) return;
-    g_cctx_hole = lean_alloc_ctor(0, 0, 0);
-    lean_mark_persistent(g_cctx_hole);
-    g_cctx_initialized = 1;
+static void lean_cctx_finalize(void * data) {
+    lean_cctx_data * d = (lean_cctx_data *)data;
+    lean_dec(d->res);
+    free(d);
 }
 
-static inline void lean_cctx_ensure_init(void) {
-    if (!g_cctx_initialized) lean_initialize_cctx();
+static void lean_cctx_foreach(void * data, b_lean_obj_arg f) {
+    lean_cctx_data * d = (lean_cctx_data *)data;
+    lean_inc(f);
+    lean_inc(d->res);
+    lean_apply_1(f, d->res);
+}
+
+static inline void lean_cctx_require_init(void) {
+    if (!g_cctx_initialized) {
+        lean_internal_panic(
+            "lean_cctx: not initialized (module initialize must run before use)");
+    }
+}
+
+LEAN_EXPORT lean_object * lean_cctx_initialize(void) {
+    if (!g_cctx_initialized) {
+        g_cctx_class = lean_register_external_class(lean_cctx_finalize, lean_cctx_foreach);
+        g_cctx_hole = lean_alloc_ctor(0, 0, 0);
+        lean_mark_persistent(g_cctx_hole);
+        g_cctx_initialized = 1;
+    }
+    return lean_io_result_mk_ok(lean_box(0));
 }
 
 static inline int lean_cctx_is_empty(lean_object * c) {
     return lean_is_scalar(c);
 }
 
+static inline lean_cctx_data * lean_cctx_get_data(lean_object * c) {
+    lean_cctx_assert(!lean_is_scalar(c));
+    if (!lean_is_external(c) || lean_get_external_class(c) != g_cctx_class) {
+        lean_internal_panic("lean_cctx: expected a non-empty CCtx external handle");
+    }
+    return (lean_cctx_data *)lean_get_external_data(c);
+}
+
 static inline lean_object * lean_cctx_get_res(lean_object * c) {
-    return lean_ctor_get(c, 0);
+    return lean_cctx_get_data(c)->res;
 }
 
-static inline uintptr_t lean_cctx_get_hole(lean_object * c) {
-    return (uintptr_t)lean_ctor_get_usize(c, 1);
+static inline lean_object ** lean_cctx_get_hole(lean_object * c) {
+    return lean_cctx_get_data(c)->hole;
 }
 
-static lean_object * lean_cctx_mk_handle(lean_object * res, uintptr_t hole) {
-    lean_object * c = lean_alloc_ctor(0, 1, sizeof(size_t));
-    lean_ctor_set(c, 0, res);
-    lean_ctor_set_usize(c, 1, (size_t)hole);
-    return c;
+static lean_object * lean_cctx_mk_handle(lean_object * res, lean_object ** hole) {
+    lean_cctx_require_init();
+    lean_cctx_data * d = (lean_cctx_data *)malloc(sizeof(lean_cctx_data));
+    if (d == NULL) {
+        lean_internal_panic_out_of_memory();
+    }
+    d->res = res;
+    d->hole = hole;
+    return lean_alloc_external(g_cctx_class, d);
 }
 
 static inline uint8_t * lean_cctx_path_idx_ptr(lean_object * o) {
@@ -88,7 +127,7 @@ static inline void lean_cctx_set_path_idx(lean_object * o, uint8_t idx) {
 }
 
 LEAN_EXPORT lean_object * lean_cctx_empty(void) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     return lean_box(0);
 }
 
@@ -183,7 +222,7 @@ static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) 
     uint8_t slot = (uint8_t)holeIdx;
     lean_object * res = lean_ctor_clone_with_path_idx(built, slot);
     lean_dec(built);
-    uintptr_t hole = (uintptr_t)(lean_ctor_obj_cptr(res) + slot);
+    lean_object ** hole = lean_ctor_obj_cptr(res) + slot;
     return lean_cctx_mk_handle(res, hole);
 }
 
@@ -192,7 +231,7 @@ static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) 
  * constructor layout (including unboxed scalar siblings). Consumes `f`.
  */
 LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     lean_inc(g_cctx_hole);
     lean_object * built = lean_apply_1(f, g_cctx_hole);
     return lean_cctx_adopt_frame(built, holeIdx);
@@ -237,22 +276,22 @@ static lean_object * lean_cctx_copy_apply(lean_object * res, lean_object ** hole
 }
 
 LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     if (lean_cctx_is_empty(c)) {
         return child;
     }
     lean_object * res = lean_cctx_get_res(c);
-    uintptr_t hole = lean_cctx_get_hole(c);
+    lean_object ** hole = lean_cctx_get_hole(c);
 
     lean_inc(res);
     lean_dec(c);
 
     if (lean_is_exclusive(res)) {
-        lean_cctx_debug_check_unique_spine(res, (lean_object **)(uintptr_t)hole);
-        *((lean_object **)(uintptr_t)hole) = child;
+        lean_cctx_debug_check_unique_spine(res, hole);
+        *hole = child;
         return res;
     } else {
-        return lean_cctx_copy_apply(res, (lean_object **)(uintptr_t)hole, child);
+        return lean_cctx_copy_apply(res, hole, child);
     }
 }
 
@@ -277,24 +316,24 @@ LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
 }
 
 LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     if (lean_cctx_is_empty(c2)) {
         return c1;
     }
 
     lean_object * c2_res = lean_cctx_get_res(c2);
-    uintptr_t c2_hole = lean_cctx_get_hole(c2);
+    lean_object ** c2_hole = lean_cctx_get_hole(c2);
 
-    /* Transfer ownership of res out of c2 without mutating a possibly-persistent handle. */
+    /* Transfer ownership of res out of c2 without mutating a possibly-shared handle. */
     lean_inc(c2_res);
     lean_dec(c2);
 
     /* If c2.res is shared, copy it first so the hole address is into an exclusive spine. */
     if (!lean_is_exclusive(c2_res)) {
         lean_object ** newhole = NULL;
-        lean_object * copied = lean_cctx_copy(c2_res, (lean_object **)(uintptr_t)c2_hole, &newhole);
+        lean_object * copied = lean_cctx_copy(c2_res, c2_hole, &newhole);
         c2_res = copied;
-        c2_hole = (uintptr_t)newhole;
+        c2_hole = newhole;
     }
 
     lean_object * new_res = lean_cctx_apply(c1, c2_res);
@@ -302,7 +341,7 @@ LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) 
 }
 
 LEAN_EXPORT lean_object * lean_cctx_test_share_apply(lean_object * c, lean_object * child) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     if (lean_cctx_is_empty(c)) {
         return child;
     }
@@ -314,7 +353,7 @@ LEAN_EXPORT lean_object * lean_cctx_test_share_apply(lean_object * c, lean_objec
 }
 
 LEAN_EXPORT lean_object * lean_cctx_test_share_compose(lean_object * c1, lean_object * c2) {
-    lean_cctx_ensure_init();
+    lean_cctx_require_init();
     lean_object * spare1 = NULL;
     lean_object * spare2 = NULL;
     if (!lean_cctx_is_empty(c1)) {

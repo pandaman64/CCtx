@@ -23,10 +23,10 @@ this model:
 * `c₁ ++ c₂` places `c₂` in the hole of `c₁`.
 * `cctx hole => body` constructs a context from constructor applications.
 
-At runtime, a constructor context is represented by a Minamide tuple: the
-partially constructed value together with the location of its hole. Applying
-or composing contexts takes constant time when they are used linearly. Reusing
-a context requires copying the constructor path to its hole.
+At runtime, a non-empty constructor context is a Lean external object wrapping
+the partially constructed value and the location of its hole (Minamide tuple).
+Applying or composing contexts takes constant time when they are used linearly.
+Reusing a context requires copying the constructor path to its hole.
 
 Import `Cctx` for the complete API, including the `cctx` syntax and the
 equational lemmas in `Cctx.Lemmas`.
@@ -60,8 +60,8 @@ applications may enclose it. A body consisting solely of the hole creates the
 empty context. In a nonempty context, the hole type must have a boxed runtime
 representation.
 
-At runtime, a constructor context is represented by a Minamide tuple: the
-partially constructed value together with the location of its hole. Filling or
+At runtime, a non-empty constructor context is a Lean external object wrapping
+the partially constructed value and the location of its hole. Filling or
 composing contexts takes constant time when they are used linearly. If a
 context is reused, the constructor path to the hole is copied.
 -/
@@ -74,6 +74,12 @@ structure CCtx (α : Type u) (β : Type v) where
 A homogeneous constructor context, whose result and hole have the same type.
 -/
 abbrev Ctx (α : Type u) := CCtx α α
+
+/-- Registers the CCtx external class and hole sentinel. -/
+@[extern "lean_cctx_initialize"]
+private opaque initializeCctx : IO Unit
+
+initialize initializeCctx
 
 namespace CCtx
 
