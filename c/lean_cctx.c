@@ -151,6 +151,8 @@ static lean_object * g_cctx_hole = NULL;
 static lean_external_class * g_cctx_class = NULL;
 static int g_cctx_initialized = 0;
 
+/* External-class lifecycle and module initialization. */
+
 static void lean_cctx_finalize(void * data) {
     lean_cctx_data * d = (lean_cctx_data *)data;
     lean_dec(d->res);
@@ -180,6 +182,8 @@ LEAN_EXPORT lean_object * lean_cctx_initialize(void) {
     }
     return lean_io_result_mk_ok(lean_box(0));
 }
+
+/* Context-handle representation helpers. */
 
 static inline int lean_cctx_is_empty(lean_object * c) {
     return lean_is_scalar(c);
@@ -212,6 +216,8 @@ static lean_object * lean_cctx_mk_handle(lean_object * res, lean_object ** hole)
     return lean_alloc_external(g_cctx_class, d);
 }
 
+/* Constructor-spine representation and copying. */
+
 static inline uint8_t * lean_cctx_path_idx_ptr(lean_object * o) {
     size_t sz = lean_object_byte_size(o);
     lean_cctx_assert(sz > sizeof(lean_object));
@@ -224,11 +230,6 @@ static inline uint8_t lean_cctx_get_path_idx(lean_object * o) {
 
 static inline void lean_cctx_set_path_idx(lean_object * o, uint8_t idx) {
     *lean_cctx_path_idx_ptr(o) = idx;
-}
-
-LEAN_EXPORT lean_object * lean_cctx_empty(void) {
-    lean_cctx_require_init();
-    return lean_box(0);
 }
 
 /*
@@ -326,17 +327,6 @@ static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) 
     return lean_cctx_mk_handle(res, hole);
 }
 
-/*
- * Evaluate denotation `f` at the hole sentinel so Lean allocates the real
- * constructor layout (including unboxed scalar siblings). Consumes `f`.
- */
-LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
-    lean_cctx_require_init();
-    lean_inc(g_cctx_hole);
-    lean_object * built = lean_apply_1(f, g_cctx_hole);
-    return lean_cctx_adopt_frame(built, holeIdx);
-}
-
 /* Path-driven copy following per-node path indices. Consumes res. */
 static lean_object * lean_cctx_copy(lean_object * res, lean_object ** holeptr,
                                     lean_object *** newholeptr) {
@@ -373,6 +363,24 @@ static lean_object * lean_cctx_copy_apply(lean_object * res, lean_object ** hole
     lean_object * cres = lean_cctx_copy(res, holeptr, &newhole);
     *newhole = child;
     return cres;
+}
+
+/* Public context API. */
+
+LEAN_EXPORT lean_object * lean_cctx_empty(void) {
+    lean_cctx_require_init();
+    return lean_box(0);
+}
+
+/*
+ * Evaluate denotation `f` at the hole sentinel so Lean allocates the real
+ * constructor layout (including unboxed scalar siblings). Consumes `f`.
+ */
+LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
+    lean_cctx_require_init();
+    lean_inc(g_cctx_hole);
+    lean_object * built = lean_apply_1(f, g_cctx_hole);
+    return lean_cctx_adopt_frame(built, holeIdx);
 }
 
 /*
@@ -455,6 +463,8 @@ LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) 
     lean_object * new_res = lean_cctx_apply(c1, c2_res);
     return lean_cctx_mk_handle(new_res, c2_hole);
 }
+
+/* Test-only entry points. */
 
 LEAN_EXPORT lean_object * lean_cctx_test_share_apply(lean_object * c, lean_object * child) {
     lean_cctx_require_init();
