@@ -13,7 +13,4 @@ jobs:
       - uses: actions/checkout@v5
       - uses: leanprover/lean-action@v1
         with:
-          build-args: "cctxTests"
-          test: false
-      - name: Run cctxTests
-        run: lake exe cctxTests
+          test: true

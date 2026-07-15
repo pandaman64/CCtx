@@ -24,5 +24,6 @@ lean_lib Cctx where
   -- Build per-module shared libs so the interpreter can resolve `@[extern]`.
   precompileModules := true
 
+@[test_driver]
 lean_exe cctxTests where
   root := `Main
