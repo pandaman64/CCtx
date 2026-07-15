@@ -7,43 +7,139 @@
 #define lean_cctx_assert(x) assert(x)
 
 /*
- * Non-empty CCtx handle: Lean external object wrapping
- *   { lean_object * res; lean_object ** hole; }
- * Empty CCtx: lean_box(0)
+ * ## Runtime representation of first-class constructor contexts
  *
- * Path index: each constructor on the path from `res` to the hole stores the
- * next boxed field index in the last byte of its size-class allocation
- * (`*((uint8_t*)o + lean_object_byte_size(o) - 1)`). Lean heap ctors do not
- * record the requested scalar size in the header, so path-copy recovers the
- * index from the slot end. Unique apply/compose never read it; shared
- * path-copy walks it Koka-style.
+ * A constructor context represents a partially constructed inductive value
+ * with one distinguished hole. Filling the hole completes the value.
+ * Logically, `CCtx α β` therefore denotes a function `β -> α`.
  *
- * Representation costs (not semantic bugs):
- * - Path nodes are often one size class larger than a normal Lean constructor
- *   of the same shape; apply leaves that layout on the result spine (Lean has
- *   no spare header field like Koka's `_field_idx`).
- * - Adopt sizes from `lean_object_byte_size` (slot) then +1, so when the Lean
- *   source already had alignment pad we may bump an extra size class.
- * - Path bytes sit in the size-class trailing region and affect sharecommon on
- *   result spines (ctors memcmp the whole slot) the same way as above.
+ * At runtime, the identity context consists only of the hole and is represented
+ * by the immediate scalar `lean_box(0)`, so it requires no allocation. A
+ * non-identity context is a Lean external object whose C payload contains:
  *
- * Hole sentinel lives only inside C-owned path nodes; Lean never constructs
- * values containing it. Overwriting the hole does not `dec` the sentinel.
- * `hole` is a weak address into `res`; it is valid only while that spine is
- * alive (path-copy refreshes it when the spine is rewritten).
+ * - `res`: an owning reference to the root of the partially built value; and
+ * - `hole`: a non-owning interior pointer to its distinguished boxed slot.
  *
- * External handles are terminal under shareCommon / shareCommon': the runtime
- * does not rewrite the weak hole pointer, so nested contexts keep a consistent
- * `(res, hole)` pair. Path-node constructors that become ordinary Lean values
- * after apply may still be share-commoned like any other ctor.
- * CompactedRegion.save refuses graphs that contain external objects.
+ * The external object's finalizer releases `res`, and its `foreach` callback
+ * exposes `res` to Lean's object traversal. `hole` is not traced separately:
+ * it must always point into a constructor reachable from `res`. Lean objects
+ * do not move, so this interior pointer remains stable for the lifetime of
+ * `res`.
  *
- * Spine invariant (Leijen & Lorenzen "unique linear chain"): constructors
- * along the path from `res` to the hole are owned solely through `res` and
- * must not be aliased elsewhere. The public Lean API does not expose path
- * nodes. Exclusive apply/compose only test lean_is_exclusive(res); mid-spine
- * sharing would make the weak hole pointer and in-place update unsound.
- * Non-path (sibling) fields may be shared freely.
+ * Keeping the hole address directly makes the common, linear application and
+ * composition paths O(1), independent of the depth of the context.
+ *
+ * ## Creating contexts
+ *
+ * The `cctx` elaborator decomposes the path from the result root to the hole
+ * into constructor frames and composes them from outside in. For example,
+ * `cctx xs => 1 :: 2 :: xs` consists of a frame for `1 :: hole1` composed
+ * with a frame for `2 :: hole2`: composition fills `hole1` with the second
+ * frame and leaves `hole2` as the context's distinguished hole.
+ *
+ * The elaborator verifies that the source hole occurs exactly once and that
+ * every node on its path is a constructor application. For each frame, it
+ * emits a call to
+ *
+ *     CCtx.internalMk holeIdx (fun hole =>
+ *       Ty.constructor v1 ... vi hole w1 ... wj)
+ *
+ * where `holeIdx` is the hole's index among the constructor's boxed object
+ * slots, not necessarily its source-field index. The distinction matters when
+ * preceding fields are erased or stored unboxed. Only boxed holes are
+ * supported because application updates the hole through a `lean_object **`;
+ * scalar holes would require layout-dependent sizes and writes.
+ *
+ * Calling `internalMk` directly bypasses these elaborator checks. It can make
+ * the native representation disagree with its Lean denotation, violate the
+ * representation invariants, and cause memory unsafety in native code.
+ *
+ * `internalMk` applies the frame function to a persistent, private sentinel.
+ * This lets Lean allocate the real constructor layout, including any unboxed
+ * scalar siblings, instead of reproducing that layout in this library. The
+ * runtime verifies that the result is a constructor and that `holeIdx` points to
+ * the boxed slot containing the sentinel. It then clones the constructor into
+ * the extended representation below.
+ *
+ * ## Per-node path metadata
+ *
+ * A hole address identifies the end of the spine but does not say how to reach
+ * it from `res`. Shared contexts therefore need one path index on every
+ * constructor node of the spine. Each index names the boxed field containing
+ * the next spine node, or the final hole.
+ *
+ * A normal Lean constructor allocation has this shape:
+ *
+ *     +--------+--------------+---------------+-------------------+
+ *     | header | boxed fields | scalar fields | allocator padding |
+ *     +--------+--------------+---------------+-------------------+
+ *
+ * Lean exposes the allocation's byte size, but this library does not know
+ * where the scalar-field data ends and allocator padding begins. To add a
+ * path-index byte safely, it clones the constructor while requesting one byte
+ * beyond the old allocation size to store the path index. This increases the
+ * allocation size and may introduce additional padding:
+ *
+ *     +--------+--------------+------------------------------+--------------------+------------+
+ *     | header | boxed fields | copied scalar area / padding | additional padding | path index |
+ *     +--------+--------------+------------------------------+--------------------+------------+
+ *
+ * Because the exact scalar-data size is unknown, cloning copies the old
+ * scalar area together with its padding, then writes the path index to the
+ * final byte of the new allocation. The extra path-index storage remains in
+ * the constructors after the hole is filled. This is safe when operations
+ * access fields according to the declared constructor layout and ignore the
+ * additional allocation bytes. Generic runtime operations that inspect the
+ * entire allocation require separate compatibility analysis.
+ *
+ * Storing path metadata in the nodes avoids maintaining or traversing a flat
+ * path array on the common linear path. Its cost is a larger allocation for
+ * every constructor frame. In the future, the `cctx` elaborator could detect
+ * the exact scalar-data size and pass it to `internalMk`, allowing
+ * `internalMk` to reuse an existing padding byte when available instead of
+ * always cloning into a larger allocation.
+ *
+ * ## Application, composition, and sharing
+ *
+ * The native operations consume their context arguments. After transferring
+ * `res` out of the external handle, Lean reference counting tells us whether
+ * another reference to the handle can still observe the same context.
+ *
+ * Applying `ctx ++. x` works as follows:
+ *
+ * - If `ctx` is the identity context, return `x`.
+ * - If `res` is exclusive, write `x` directly to `*hole` and return `res`.
+ * - Otherwise, copy the constructor spine, fill the copied hole, and return
+ *   the copied root.
+ *
+ * Composing `ctx1 ++ ctx2` places `ctx2` in the hole of `ctx1`:
+ *
+ * - If `ctx2` is the identity context, return `ctx1`.
+ * - Otherwise, first copy `ctx2` if its `res` is shared, so the linked inner
+ *   spine is exclusive.
+ * - Apply `ctx1` to that inner `res`, which either updates `ctx1` in place or
+ *   copies its spine, and return a handle containing the resulting root and
+ *   `ctx2`'s (possibly copied) hole pointer.
+ *
+ * Copying follows the per-node path indices from the root to the recorded hole
+ * address and shallow-copies each constructor on that path. Off-spine boxed
+ * siblings remain shared through reference-count increments. Copying one
+ * spine is O(N) in its length; composing two shared contexts is O(N1 + N2).
+ *
+ * ## Spine invariant: the "unique linear chain"
+ *
+ * Within a valid context, the root constructor is owned through `res`, and
+ * each later constructor on the spine is owned only through the preceding
+ * spine field. Thus, after consuming the only reference to the handle and
+ * finding the root `res` exclusive, every constructor down to the hole is
+ * exclusive and an in-place write cannot be observed through an alias.
+ * Off-spine siblings are outside this invariant and may be shared.
+ *
+ * Public operations must preserve this invariant. In particular, composition
+ * must not link a shared `ctx2` spine beneath `ctx1`: exclusivity of the new
+ * root would then no longer imply exclusivity of the whole spine. Copying a
+ * shared `ctx2` before linking restores the invariant and preserves value
+ * semantics when a context is reused.
  */
 
 typedef struct {
