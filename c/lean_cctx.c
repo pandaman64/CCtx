@@ -13,9 +13,9 @@
  * with one distinguished hole. Filling the hole completes the value.
  * Logically, `CCtx α β` therefore denotes a function `β -> α`.
  *
- * At runtime, the identity context consists only of the hole and is represented
+ * At runtime, the empty context consists only of the hole and is represented
  * by the immediate scalar `lean_box(0)`, so it requires no allocation. A
- * non-identity context is a Lean external object whose C payload contains:
+ * non-empty context is a Lean external object whose C payload contains:
  *
  * - `res`: an owning reference to the root of the partially built value; and
  * - `hole`: a non-owning interior pointer to its distinguished boxed slot.
@@ -107,14 +107,14 @@
  *
  * Applying `ctx ++. x` works as follows:
  *
- * - If `ctx` is the identity context, return `x`.
+ * - If `ctx` is the empty context, return `x`.
  * - If `res` is exclusive, write `x` directly to `*hole` and return `res`.
  * - Otherwise, copy the constructor spine, fill the copied hole, and return
  *   the copied root.
  *
  * Composing `ctx1 ++ ctx2` places `ctx2` in the hole of `ctx1`:
  *
- * - If `ctx2` is the identity context, return `ctx1`.
+ * - If either of the contexts is empty, return the other.
  * - Otherwise, first copy `ctx2` if its `res` is shared, so the linked inner
  *   spine is exclusive.
  * - Apply `ctx1` to that inner `res`, which either updates `ctx1` in place or
@@ -367,14 +367,18 @@ static lean_object * lean_cctx_copy_apply(lean_object * res, lean_object ** hole
 
 /* Public context API. */
 
+/* The empty context. */
 LEAN_EXPORT lean_object * lean_cctx_empty(void) {
     lean_cctx_require_init();
     return lean_box(0);
 }
 
 /*
- * Evaluate denotation `f` at the hole sentinel so Lean allocates the real
- * constructor layout (including unboxed scalar siblings). Consumes `f`.
+ * Build a one-frame context (`CCtx.internalMk`). Consumes `f`.
+ *
+ * Applies `f` to the hole sentinel so Lean allocates the real constructor
+ * layout (including unboxed scalar siblings), then adopts that constructor:
+ * `holeIdx` must be the boxed object slot holding the sentinel.
  */
 LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
     lean_cctx_require_init();
@@ -386,10 +390,8 @@ LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
 /*
  * Fill the hole with `child`, consuming the context handle.
  *
- * Exclusive `res` (lean_is_exclusive; Lean RC==1): O(1) in-place hole write.
- * Shared / persistent / MT `res` (not exclusive; RC==0 is persistent): copy
- * the constructor path using per-node path indices, then fill the copy.
- * Matches Koka's hybrid cctx. Unique apply never walks a flat path array.
+ * If `res` is exclusive, write `child` to `*hole` in place and return `res`.
+ * Otherwise, copy the spine and fill the copied hole with `child`.
  */
 LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) {
     lean_cctx_require_init();
@@ -412,35 +414,18 @@ LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) 
 }
 
 /*
- * CCtx.toFun is deliberately declared in Lean as
+ * Place `c2` in the hole of `c1`, consuming both handles (`c1 ++ c2`).
  *
- *   def toFun (c : CCtx α β) : β → α := c.den
- *
- * rather than as a structure projection. LCNF unfolds non-builtin projections,
- * which would bypass the @[extern] implementation.
- *
- * Although the Lean declaration appears to take one value argument and return
- * a function, the compiler eta-expands the function-valued result. Its native
- * extern ABI therefore has arity two and receives both `c` and `x`; the type
- * arguments are erased. A saturated call `c.toFun x` reaches this entry point
- * directly. A partial application `c.toFun` is represented by a Lean PAP that
- * captures `c` and eventually invokes the same entry point. Reusing that PAP
- * shares the context, so lean_cctx_apply takes its path-copy branch.
- */
-LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
-    return lean_cctx_apply(c, x);
-}
-
-/*
- * Place `c2` in the hole of `c1`, consuming both handles.
- *
- * Empty `c2` returns `c1`. Otherwise: if `c2.res` is shared, path-copy it so
- * the hole address points into an exclusive spine, then apply `c1` to that
- * spine (itself exclusive or path-copied inside apply). Exclusive compose is
- * O(1) linking; shared compose path-copies then links.
+ * If either context is empty, return the other. Otherwise, if `c2`'s `res` is
+ * shared, copy its spine first so the linked path remains exclusive. Then
+ * apply `c1` to that `res` and return a handle whose root is the result and
+ * whose hole is `c2`'s (possibly copied) hole pointer.
  */
 LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) {
     lean_cctx_require_init();
+    if (lean_cctx_is_empty(c1)) {
+        return c2;
+    }
     if (lean_cctx_is_empty(c2)) {
         return c1;
     }
@@ -448,11 +433,10 @@ LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) 
     lean_object * c2_res = lean_cctx_get_res(c2);
     lean_object ** c2_hole = lean_cctx_get_hole(c2);
 
-    /* Transfer ownership of res out of c2 without mutating a possibly-shared handle. */
     lean_inc(c2_res);
     lean_dec(c2);
 
-    /* If c2.res is shared, copy it first so the hole address is into an exclusive spine. */
+    /* If c2.res is shared, clone it first to maintain the spine invariant. */
     if (!lean_is_exclusive(c2_res)) {
         lean_object ** newhole = NULL;
         lean_object * copied = lean_cctx_copy(c2_res, c2_hole, &newhole);
@@ -462,6 +446,18 @@ LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) 
 
     lean_object * new_res = lean_cctx_apply(c1, c2_res);
     return lean_cctx_mk_handle(new_res, c2_hole);
+}
+
+/*
+ * Native entry for `CCtx.toFun`:
+ *
+ *   def toFun (c : CCtx α β) : β → α := c.den
+ *
+ * Lean compiles that curried type to a C function of two arguments, so this
+ * is observationally the same as `lean_cctx_apply`.
+ */
+LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x) {
+    return lean_cctx_apply(c, x);
 }
 
 /* Test-only entry points. */

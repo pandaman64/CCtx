@@ -54,7 +54,7 @@ represents the list prefix `[1, 2]` with a hole for its tail.
 Logically, `CCtx α β` denotes a function `β → α`. The main operations follow
 this model:
 
-* `CCtx.empty` is the identity context
+* `CCtx.empty` is the empty context
 * `c ++. x` fills the hole of `c` with `x`
 * `c₁ ++ c₂` places `c₂` in the hole of `c₁`
 * `cctx hole => body` constructs a context from constructor applications

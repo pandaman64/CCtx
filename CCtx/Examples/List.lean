@@ -168,7 +168,7 @@ public def runTests : IO Unit := do
     (deepCons 128)
     ((List.range 128).reverse)
 
-  -- Identity / empty-edge compose after sharing.
+  -- Empty-edge compose after sharing.
   assertEq "share compose empty left"
     (testShareCompose (cctx xs => xs) (cctx ys => 9 :: ys) ++. []) [9]
   assertEq "share compose empty right"
