@@ -307,23 +307,22 @@ static inline void lean_cctx_debug_check_unique_spine(lean_object * res, lean_ob
 
 /*
  * Turn the constructor returned by `f(sentinel)` into an exclusive path node:
- * clone with trailing path index = `holeIdx`, then drop the temporary.
- * Consumes `built`. `holeIdx` must be the boxed object slot of the sentinel.
+ * clone with trailing path index = `hole_idx`, then drop the temporary.
+ * Consumes `built`. `hole_idx` must be the boxed object slot of the sentinel.
  */
-static lean_object * lean_cctx_adopt_frame(lean_object * built, size_t holeIdx) {
+static lean_object * lean_cctx_adopt_frame(lean_object * built, uint8_t hole_idx) {
     if (!lean_is_ctor(built)) {
         lean_internal_panic("lean_cctx: denotation did not return a constructor");
     }
     unsigned n = lean_ctor_num_objs(built);
-    if (holeIdx >= n || lean_ctor_get(built, holeIdx) != g_cctx_hole) {
+    if (hole_idx >= n || lean_ctor_get(built, hole_idx) != g_cctx_hole) {
         lean_internal_panic(
-            "lean_cctx: holeIdx is not a boxed hole slot "
+            "lean_cctx: hole_idx is not a boxed hole slot "
             "(unboxed/scalar holes are unsupported)");
     }
-    uint8_t slot = (uint8_t)holeIdx;
-    lean_object * res = lean_ctor_clone_with_path_idx(built, slot);
+    lean_object * res = lean_ctor_clone_with_path_idx(built, hole_idx);
     lean_dec(built);
-    lean_object ** hole = lean_ctor_obj_cptr(res) + slot;
+    lean_object ** hole = lean_ctor_obj_cptr(res) + hole_idx;
     return lean_cctx_mk_handle(res, hole);
 }
 
@@ -378,13 +377,13 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void) {
  *
  * Applies `f` to the hole sentinel so Lean allocates the real constructor
  * layout (including unboxed scalar siblings), then adopts that constructor:
- * `holeIdx` must be the boxed object slot holding the sentinel.
+ * `hole_idx` must be the boxed object slot holding the sentinel.
  */
-LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f) {
+LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f) {
     lean_cctx_require_init();
     lean_inc(g_cctx_hole);
     lean_object * built = lean_apply_1(f, g_cctx_hole);
-    return lean_cctx_adopt_frame(built, holeIdx);
+    return lean_cctx_adopt_frame(built, hole_idx);
 }
 
 /*

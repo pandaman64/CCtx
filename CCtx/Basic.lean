@@ -112,7 +112,7 @@ Violating this invariant can cause memory unsafety in compiled code.
 -/
 @[extern "lean_cctx_mk"]
 def internalMk {α : Type u} {β : Type v}
-    (holeIdx : USize) (f : β → α) : CCtx α β :=
+    (holeIdx : UInt8) (f : β → α) : CCtx α β :=
   ofFun f
 
 /--

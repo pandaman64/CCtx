@@ -47,7 +47,7 @@ theorem toFun_compose {α : Type u} {β : Type v} {γ : Type w}
 
 @[simp, grind =]
 theorem toFun_internalMk {α : Type u} {β : Type v}
-    (holeIdx : USize) (f : β → α) :
+    (holeIdx : UInt8) (f : β → α) :
     (internalMk holeIdx f).toFun = f := (rfl)
 
 /-- `cctx` elaborates so the denotation matches the body. -/

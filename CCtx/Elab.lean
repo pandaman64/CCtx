@@ -78,12 +78,16 @@ private def formatFieldInfo : CtorFieldInfo → MessageData
 
 /--
 Require the hole source field to be a boxed object slot; return that slot index
-(`CtorFieldInfo.object i`).
+(`CtorFieldInfo.object i`) as a `UInt8` path index.
 -/
 private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
-    (holeFieldTy : Expr) : MetaM Nat := do
+    (holeFieldTy : Expr) : MetaM UInt8 := do
   match info with
-  | .object i _ => return i
+  | .object i _ =>
+    unless i < UInt8.size do
+      throwError "context hole at field {holeIdx} of `{ctorName}` has boxed object slot {i},\
+        which exceeds the maximum path index {UInt8.size - 1}"
+    return i.toUInt8
   | _ =>
     throwError "context hole at field {holeIdx} of `{ctorName}` is not a boxed object field\
       {indentD (formatFieldInfo info)}\n\
@@ -126,7 +130,7 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let objSlot ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
-    let holeIdxE := toExpr (USize.ofNat objSlot)
+    let holeIdxE := toExpr objSlot
     let frame ← mkAppOptM ``CCtx.internalMk
       #[some resultTy, some holeFieldTy, some holeIdxE, some f]
     if (← whnf inner).isAppOf ``CCtx.empty then

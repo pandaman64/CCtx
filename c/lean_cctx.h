@@ -12,7 +12,7 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void);
 
 /*
  * Build a one-frame constructor context from denotation `f`.
- * `holeIdx` is the boxed object slot of the hole (path index); the runtime
+ * `hole_idx` is the boxed object slot of the hole (path index); the runtime
  * evaluates `f(sentinel)` so Lean allocates the real constructor layout
  * (including unboxed scalar siblings), then clones with a trailing path-index
  * byte at the end of the size-class allocation. The hole must be a boxed
@@ -24,7 +24,7 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void);
  * Non-empty contexts are Lean external objects wrapping (res, hole); empty is
  * lean_box(0). External handles are terminal under shareCommon.
  */
-LEAN_EXPORT lean_object * lean_cctx_mk(size_t holeIdx, lean_object * f);
+LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f);
 
 /* Exclusive: O(1) in-place fill. Shared/persistent: path-copy then fill. */
 LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child);
