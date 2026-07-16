@@ -9,9 +9,9 @@ public meta import Lean.Compiler.LCNF.Util
 Term elaborator for constructor-context syntax `cctx hole => body`.
 
 Turns a constructor spine with one hole into composed one-frame contexts.
-Elaborates to `CCtx.empty`, `CCtx.internalMk`, and `CCtx.compose`. Prefer
-`cctx` over calling `internalMk` by hand: the elaborator is responsible for the
-checks that make that API safe.
+Elaborates to `CCtx.empty`, `CCtx.internalMk`, `CCtx.internalTrivialMk`, and
+`CCtx.compose`. Prefer `cctx` over calling the low-level frame constructors by
+hand: the elaborator is responsible for the checks that make those APIs safe.
 -/
 
 open Lean Meta Elab Term
@@ -82,8 +82,9 @@ private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldIn
 
 /--
 Frame denotation `fun holeVal => Ctor ... holeVal ...` at source `holeIdx`.
-`internalMk`'s unchecked trust boundary is that runtime and kernel agree on this
-`f`; the elaborator builds it from the same constructor application as the frame.
+The unchecked trust boundary of `internalMk` / `internalTrivialMk` is that
+runtime and kernel agree on this `f`; the elaborator builds it from the same
+constructor application as the frame.
 -/
 private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     (holeFieldTy : Expr) : MetaM Expr := do
@@ -93,9 +94,18 @@ private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     let body := mkAppN e.getAppFn args
     mkLambdaFVars #[holeVal] body
 
+/-- Emit `frame`, or `compose frame inner` when `inner` is nonempty. -/
+private def mkFrameOrCompose (frame inner : Expr) : MetaM Expr := do
+  -- Do not `whnf`: that unfolds `@[extern] empty` to `ofFun id`, hiding `CCtx.empty`.
+  let inner ← instantiateMVars inner
+  if inner.isAppOf ``CCtx.empty then
+    return frame
+  else
+    mkAppM ``CCtx.compose #[frame, inner]
+
 /--
 Peel a constructor spine from `e` down to `hole`, emitting `empty` /
-`internalMk` / `compose`.
+`internalMk` / `internalTrivialMk` / `compose`.
 
 Checks along the path:
 * every node is an inductive constructor application (siblings may be arbitrary,
@@ -103,7 +113,8 @@ Checks along the path:
 * the inductive is not a runtime-builtin type (`Nat`, `String`, `Array`, …),
   which lacks the ordinary constructor object layout `internalMk` updates;
 * the hole lies in exactly one field;
-* that field is a boxed object slot (`objectHoleSlot`).
+* that field is either the unique relevant field of a trivial impure structure
+  (`internalTrivialMk`) or a boxed object slot (`internalMk` / `objectHoleSlot`).
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   let e ← whnf e
@@ -126,20 +137,24 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let holeField := fields[idx]!
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
+    let f ← mkFrameDenotation e ctor idx holeFieldTy
+    let inner ← buildCtxFromExpr hole holeField
+    if let some info ← hasTrivialImpureStructure? ctor.induct then
+      if idx == info.fieldIdx then
+        -- Runtime erases the wrapper; keep Lean denotation `f` via identity frame.
+        let frame ← mkAppOptM ``CCtx.internalTrivialMk
+          #[some resultTy, some holeFieldTy, some f]
+        return (← mkFrameOrCompose frame inner)
+      -- else: hole is an erased/void sibling; fall through to layout rejection
     let layout ← getCtorLayout ctor.name
     unless idx < layout.fieldInfo.size do
       throwError "internal error: field {idx} of `{ctor.name}` is out of range for LCNF layout\
         (size {layout.fieldInfo.size})"
     let objSlot ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
-    let inner ← buildCtxFromExpr hole holeField
-    let f ← mkFrameDenotation e ctor idx holeFieldTy
     let holeIdxE := toExpr objSlot
     let frame ← mkAppOptM ``CCtx.internalMk
       #[some resultTy, some holeFieldTy, some holeIdxE, some f]
-    if (← whnf inner).isAppOf ``CCtx.empty then
-      return frame
-    else
-      mkAppM ``CCtx.compose #[frame, inner]
+    mkFrameOrCompose frame inner
   else
     throwError "path to hole must be constructor applications, got{indentExpr e}"
 

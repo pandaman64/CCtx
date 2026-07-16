@@ -384,6 +384,18 @@ LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f) {
 }
 
 /*
+ * Build a trivial-structure frame (`CCtx.internalTrivialMk`). Consumes `f`.
+ *
+ * Lean erases trivial impure structures at runtime, so the frame is the empty
+ * (identity) context. The Lean denotation remains `f`.
+ */
+LEAN_EXPORT lean_object * lean_cctx_trivial_mk(lean_object * f) {
+    lean_cctx_require_init();
+    lean_dec(f);
+    return lean_cctx_empty();
+}
+
+/*
  * Fill the hole with `child`, consuming the context handle.
  *
  * If `res` is exclusive, write `child` to `*hole` in place and return `res`.

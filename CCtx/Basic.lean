@@ -116,6 +116,19 @@ def internalMk {α : Type u} {β : Type v}
   ofFun f
 
 /--
+Unsafe low-level frame for a *trivial impure structure*: one constructor whose
+only runtime-relevant field is the hole. Lean erases that wrapper at runtime, so
+native code represents the frame as the empty context while the kernel denotation
+remains `f`.
+
+Do not call directly. `f` must be `fun hole => Ctor ... hole ...` for such a
+structure, with the hole in that unique relevant field.
+-/
+@[extern "lean_cctx_trivial_mk"]
+def internalTrivialMk {α : Type u} {β : Type v} (f : β → α) : CCtx α β :=
+  ofFun f
+
+/--
 Fills the hole of `c` with `x`, producing a value of the context's result type.
 
 Usually written `c ++. x`.

@@ -33,6 +33,25 @@ inductive Nest where
 instance : ToString Nest where
   toString t := toString (repr t)
 
+/-!
+Trivial impure structures: one constructor with a single runtime-relevant field.
+Lean erases the constructor wrapper at runtime, so frames must be identity.
+-/
+structure Box where
+  val : List Nat
+  deriving BEq, Repr
+
+instance : ToString Box where
+  toString t := toString (repr t)
+
+/-- Erased (prop) sibling before a boxed hole; source index ≠ object slot. -/
+inductive ErasedSibling where
+  | mk : True → List Nat → ErasedSibling
+  deriving BEq, Repr
+
+instance : ToString ErasedSibling where
+  toString t := toString (repr t)
+
 /-- Shared compose across mixed layouts. -/
 def shareComposeNest : Nest :=
   testShareCompose
@@ -73,6 +92,25 @@ public def runTests : IO Unit := do
     (Nest.wrap 9 (.tip [1, 2]) 11)
   assertEq "share compose nest" shareComposeNest
     (Nest.wrap 1 (.tip [3, 4]) 2)
+
+  -- Trivial structure frames (runtime identity).
+  assertEq "trivial box"
+    ((cctx xs => Box.mk xs) ++. [1, 2])
+    (Box.mk [1, 2])
+  assertEq "trivial box under cons"
+    ((cctx xs => Box.mk xs :: []) ++. [1, 2])
+    [Box.mk [1, 2]]
+  assertEq "trivial box over cons"
+    ((cctx xs => Box.mk (1 :: xs)) ++. [2, 3])
+    (Box.mk [1, 2, 3])
+  assertEq "share trivial box"
+    (testShareApply (cctx xs => Box.mk xs) [4, 5])
+    (Box.mk [4, 5])
+
+  -- Erased sibling: source field 1 is object slot 0.
+  assertEq "erased sibling then boxed hole"
+    ((cctx xs => ErasedSibling.mk True.intro xs) ++. [1, 2])
+    (ErasedSibling.mk True.intro [1, 2])
 
 end CCtx.Examples.Mixed
 

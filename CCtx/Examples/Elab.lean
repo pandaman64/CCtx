@@ -4,19 +4,25 @@ import CCtx
 
 /-!
 Elaborator failure diagnostics (`#guard_msgs`).
+
+Scalar/usize/float holes use an extra boxed sibling so the inductive is *not* a
+trivial structure (those are accepted via `internalTrivialMk`).
 -/
 
 private inductive ScalarHole where
-  | mk : UInt8 → ScalarHole
+  | mk : UInt8 → Nat → ScalarHole
 
 private inductive USizeHole where
-  | mk : USize → USizeHole
+  | mk : USize → Nat → USizeHole
 
 private inductive FloatHole where
-  | mk : Float → FloatHole
+  | mk : Float → Nat → FloatHole
 
 private inductive BinHole where
   | mk : Nat → Nat → BinHole
+
+private inductive ErasedHole where
+  | mk : Type → ErasedHole
 
 /-- Opaque so `if` / `match` do not reduce away before the path check. -/
 private opaque elabFailBool : Bool
@@ -31,17 +37,17 @@ Lean type:
 only boxed holes are supported
 -/
 #guard_msgs in
-example : CCtx ScalarHole UInt8 := cctx x => ScalarHole.mk x
+example : CCtx ScalarHole UInt8 := cctx x => ScalarHole.mk x 0
 
 /--
 error: context hole at field 0 of `_private.CCtx.Examples.Elab.0.USizeHole.mk` is not a boxed object field
-  usize slot 0
+  usize slot 1
 Lean type:
   USize
 only boxed holes are supported
 -/
 #guard_msgs in
-example : CCtx USizeHole USize := cctx x => USizeHole.mk x
+example : CCtx USizeHole USize := cctx x => USizeHole.mk x 0
 
 /--
 error: context hole at field 0 of `_private.CCtx.Examples.Elab.0.FloatHole.mk` is not a boxed object field
@@ -51,7 +57,17 @@ Lean type:
 only boxed holes are supported
 -/
 #guard_msgs in
-example : CCtx FloatHole Float := cctx x => FloatHole.mk x
+example : CCtx FloatHole Float := cctx x => FloatHole.mk x 0
+
+/--
+error: context hole at field 0 of `_private.CCtx.Examples.Elab.0.ErasedHole.mk` is not a boxed object field
+  erased
+Lean type:
+  Type
+only boxed holes are supported
+-/
+#guard_msgs in
+example : CCtx ErasedHole Type := cctx α => ErasedHole.mk α
 
 /--
 error: context hole `xs` must appear exactly once (appeared 0 time(s))

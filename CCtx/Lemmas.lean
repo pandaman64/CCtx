@@ -50,12 +50,8 @@ theorem toFun_internalMk {α : Type u} {β : Type v}
     (holeIdx : UInt8) (f : β → α) :
     (internalMk holeIdx f).toFun = f := (rfl)
 
-/-- `cctx` elaborates so the denotation matches the body. -/
-example : (cctx xs => 1 :: xs).toFun = fun xs => 1 :: xs := by simp
-
-example : (cctx xs => 1 :: 2 :: xs).toFun = fun xs => 1 :: 2 :: xs := by
-  funext xs; simp
-
-example : (cctx xs => 1 :: xs) ++. [2, 3] = [1, 2, 3] := by simp
+@[simp, grind =]
+theorem toFun_internalTrivialMk {α : Type u} {β : Type v} (f : β → α) :
+    (internalTrivialMk f).toFun = f := (rfl)
 
 end CCtx

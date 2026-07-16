@@ -20,6 +20,14 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void);
 LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f);
 
 /*
+ * Build a trivial-structure frame (`CCtx.internalTrivialMk`). Consumes `f`.
+ *
+ * SAFETY: `f` must wrap a trivial impure structure whose only relevant field is
+ * the hole. The runtime representation is the empty context.
+ */
+LEAN_EXPORT lean_object * lean_cctx_trivial_mk(lean_object * f);
+
+/*
  * Consumes `c` and `child`. Exclusive: O(1) in-place fill.
  * Shared: path-copy then fill.
  */
