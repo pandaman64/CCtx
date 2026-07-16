@@ -43,6 +43,28 @@ def split {α : Type u} (xs : List α) (p : α → Bool) : List (List α) :=
         go xs (current ++ (cctx ys => x :: ys)) all
   go xs CCtx.empty CCtx.empty
 
+/--
+Extend `ctx` by the elements of `xs` in order, returning a context whose hole is
+the list suffix. Default `ctx` is empty, so `appendAux xs ++. ys = xs ++ ys`.
+-/
+def appendAux {α : Type u} (xs : List α) (ctx : Ctx (List α) := CCtx.empty) : Ctx (List α) :=
+  match xs with
+  | [] => ctx
+  | x :: xs => appendAux xs (ctx ++ (cctx ys => x :: ys))
+
+/-- Append via a constructor context: `append xs ys = xs ++ ys`. -/
+def append {α : Type u} (xs : List α) (ys : List α) : List α :=
+  appendAux xs ++. ys
+
+/--
+Concatenate a list of lists by threading one context through successive
+`appendAux` calls (tail-recursive, no intermediate concatenations).
+-/
+def flatten {α : Type u} (xss : List (List α)) (ctx : Ctx (List α) := CCtx.empty) : List α :=
+  match xss with
+  | [] => ctx ++. []
+  | xs :: xss => flatten xss (appendAux xs ctx)
+
 /-- Exercise unsaturated `toFun` (Lean PAP) with a non-closed context. -/
 def toFunMulti (n : Nat) : List Nat × List Nat :=
   let f := (cctx xs => n :: xs).toFun
@@ -102,6 +124,20 @@ public def runTests : IO Unit := do
     [[1, 2], [0, 3, 4], [0, 5]]
   assertEq "split no separator"
     (split [1, 2, 3] (· == 0)) [[1, 2, 3]]
+  assertEq "appendAux empty"
+    (appendAux ([] : List Nat) ++. [1, 2]) [1, 2]
+  assertEq "appendAux prefix"
+    (appendAux [1, 2] ++. [3, 4]) [1, 2, 3, 4]
+  assertEq "appendAux under ctx"
+    (appendAux [2, 3] (cctx ys => 1 :: ys) ++. [4]) [1, 2, 3, 4]
+  assertEq "append empty left" (append ([] : List Nat) [1, 2]) [1, 2]
+  assertEq "append empty right" (append [1, 2] ([] : List Nat)) [1, 2]
+  assertEq "append both" (append [1, 2] [3, 4]) [1, 2, 3, 4]
+  assertEq "flatten empty" (flatten ([] : List (List Nat))) []
+  assertEq "flatten singles" (flatten [[1], [2], [3]]) [1, 2, 3]
+  assertEq "flatten nested" (flatten [[1, 2], [], [3, 4]]) [1, 2, 3, 4]
+  assertEq "flatten under ctx"
+    (flatten [[2], [3]] (cctx ys => 1 :: ys)) [1, 2, 3]
   assertEq "share apply cons"
     (testShareApply (cctx xs => 1 :: xs) [2, 3]) [1, 2, 3]
   assertEq "share apply compose"
