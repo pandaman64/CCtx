@@ -232,12 +232,32 @@ static inline void lean_cctx_set_path_idx(lean_object * o, uint8_t idx) {
     *lean_cctx_path_idx_ptr(o) = idx;
 }
 
+/* Shallow-copy `o`: bump RC on boxed fields, memcpy scalars (incl. path index). */
+static lean_object * lean_cctx_copy_constructor(lean_object * o) {
+    lean_cctx_assert(lean_is_ctor(o));
+    unsigned num_objs = lean_ctor_num_objs(o);
+    unsigned tag = lean_ptr_tag(o);
+    size_t sz = lean_object_byte_size(o);
+    unsigned scalar_offset = sizeof(lean_object) + num_objs * sizeof(void *);
+    lean_cctx_assert(sz >= scalar_offset);
+    unsigned scalar_sz = (unsigned)(sz - scalar_offset);
+    lean_object * c = lean_alloc_ctor(tag, num_objs, scalar_sz);
+    for (unsigned i = 0; i < num_objs; i++) {
+        lean_object * f = lean_ctor_get(o, i);
+        lean_inc(f);
+        lean_ctor_set(c, i, f);
+    }
+    if (scalar_sz > 0) {
+        memcpy((char *)c + scalar_offset, (char *)o + scalar_offset, scalar_sz);
+    }
+    return c;
+}
+
 /*
- * Clone `o` with room for a trailing path-index byte past the current
- * allocation, then write `path_idx` at the end of the new object.
+ * Copy `o` with room for another byte, then write `path_idx` at the end of the new object.
  * Used when adopting a Lean-built constructor that does not yet carry a path.
  */
-static lean_object * lean_ctor_clone_with_path_idx(lean_object * o, uint8_t path_idx) {
+ static lean_object * lean_cctx_copy_constructor_with_path_idx(lean_object * o, uint8_t path_idx) {
     lean_cctx_assert(lean_is_ctor(o));
     unsigned num_objs = lean_ctor_num_objs(o);
     unsigned tag = lean_ptr_tag(o);
@@ -262,49 +282,6 @@ static lean_object * lean_ctor_clone_with_path_idx(lean_object * o, uint8_t path
     return c;
 }
 
-/* Exact-size shallow copy, preserving scalars and the trailing path index. */
-static lean_object * lean_ctor_shallow_copy(lean_object * o) {
-    lean_cctx_assert(lean_is_ctor(o));
-    unsigned num_objs = lean_ctor_num_objs(o);
-    unsigned tag = lean_ptr_tag(o);
-    size_t sz = lean_object_byte_size(o);
-    unsigned scalar_offset = sizeof(lean_object) + num_objs * sizeof(void *);
-    lean_cctx_assert(sz >= scalar_offset);
-    unsigned scalar_sz = (unsigned)(sz - scalar_offset);
-    lean_object * c = lean_alloc_ctor(tag, num_objs, scalar_sz);
-    for (unsigned i = 0; i < num_objs; i++) {
-        lean_object * f = lean_ctor_get(o, i);
-        lean_inc(f);
-        lean_ctor_set(c, i, f);
-    }
-    if (scalar_sz > 0) {
-        memcpy((char *)c + scalar_offset, (char *)o + scalar_offset, scalar_sz);
-    }
-    return c;
-}
-
-#ifndef NDEBUG
-/* Exclusive-path debug check: every node on res→hole is uniquely owned. */
-static void lean_cctx_debug_check_unique_spine(lean_object * res, lean_object ** holeptr) {
-    lean_object * cur = res;
-    for (;;) {
-        lean_cctx_assert(lean_is_ctor(cur));
-        lean_cctx_assert(lean_is_exclusive(cur));
-        unsigned field = lean_cctx_get_path_idx(cur);
-        lean_cctx_assert(field < lean_ctor_num_objs(cur));
-        if (lean_ctor_obj_cptr(cur) + field == holeptr) {
-            break;
-        }
-        cur = lean_ctor_get(cur, field);
-    }
-}
-#else
-static inline void lean_cctx_debug_check_unique_spine(lean_object * res, lean_object ** holeptr) {
-    (void)res;
-    (void)holeptr;
-}
-#endif
-
 /*
  * Turn the constructor returned by `f(sentinel)` into an exclusive path node:
  * clone with trailing path index = `hole_idx`, then drop the temporary.
@@ -320,38 +297,49 @@ static lean_object * lean_cctx_adopt_frame(lean_object * built, uint8_t hole_idx
             "lean_cctx: hole_idx is not a boxed hole slot "
             "(unboxed/scalar holes are unsupported)");
     }
-    lean_object * res = lean_ctor_clone_with_path_idx(built, hole_idx);
+    lean_object * res = lean_cctx_copy_constructor_with_path_idx(built, hole_idx);
     lean_dec(built);
     lean_object ** hole = lean_ctor_obj_cptr(res) + hole_idx;
     return lean_cctx_mk_handle(res, hole);
 }
 
-/* Path-driven copy following per-node path indices. Consumes res. */
-static lean_object * lean_cctx_copy(lean_object * res, lean_object ** holeptr,
-                                    lean_object *** newholeptr) {
+/*
+ * Copy the constructor spine from `res` down to `holeptr`, following each
+ * node's path index. Consumes `res`. Returns the copied root and writes the
+ * address of the copied hole into `*newholeptr`. Off-spine boxed siblings
+ * remain shared through reference-count increments.
+ */
+static lean_object * lean_cctx_copy_spine(lean_object * res, lean_object ** holeptr,
+                                         lean_object *** newholeptr) {
+    lean_cctx_assert(holeptr != NULL && *holeptr == g_cctx_hole);
+    lean_cctx_assert(newholeptr != NULL);
+    /* The root node of the copied spine. */
     lean_object * cres = NULL;
-    lean_object ** next = NULL;
+    /* Pointer to the field at the path index of the current copied node. */
+    lean_object ** cfieldptr = NULL;
+    /* Current node on the original spine. */
     lean_object * cur = res;
     for (;;) {
         lean_cctx_assert(lean_is_ctor(cur));
         unsigned field = lean_cctx_get_path_idx(cur);
         lean_cctx_assert(field < lean_ctor_num_objs(cur));
-        lean_object * b = cur;
-        lean_object * c = lean_ctor_shallow_copy(b);
-        if (next == NULL) {
-            cres = c;
+        /* Copy the current node. */
+        lean_object * ccur = lean_cctx_copy_constructor(cur);
+        if (cfieldptr == NULL) {
+            cres = ccur;
         } else {
-            lean_dec(*next);
-            *next = c;
+            lean_dec(*cfieldptr);
+            *cfieldptr = ccur;
         }
-        next = lean_ctor_obj_cptr(c) + field;
-        if (lean_ctor_obj_cptr(b) + field == holeptr) {
+        cfieldptr = lean_ctor_obj_cptr(ccur) + field;
+        if (lean_ctor_obj_cptr(cur) + field == holeptr) {
             break;
         }
-        cur = lean_ctor_get(b, field);
+        cur = lean_ctor_get(cur, field);
     }
-    lean_cctx_assert(next != NULL);
-    *newholeptr = next;
+    /* `cfieldptr` now points to the hole in the copied spine. */
+    lean_cctx_assert(cfieldptr != NULL && *cfieldptr == g_cctx_hole);
+    *newholeptr = cfieldptr;
     lean_dec(res);
     return cres;
 }
@@ -359,7 +347,7 @@ static lean_object * lean_cctx_copy(lean_object * res, lean_object ** holeptr,
 static lean_object * lean_cctx_copy_apply(lean_object * res, lean_object ** holeptr,
                                          lean_object * child) {
     lean_object ** newhole = NULL;
-    lean_object * cres = lean_cctx_copy(res, holeptr, &newhole);
+    lean_object * cres = lean_cctx_copy_spine(res, holeptr, &newhole);
     *newhole = child;
     return cres;
 }
@@ -404,7 +392,7 @@ LEAN_EXPORT lean_object * lean_cctx_apply(lean_object * c, lean_object * child) 
     lean_dec(c);
 
     if (lean_is_exclusive(res)) {
-        lean_cctx_debug_check_unique_spine(res, hole);
+        lean_cctx_assert(*hole == g_cctx_hole);
         *hole = child;
         return res;
     } else {
@@ -438,7 +426,7 @@ LEAN_EXPORT lean_object * lean_cctx_compose(lean_object * c1, lean_object * c2) 
     /* If c2.res is shared, clone it first to maintain the spine invariant. */
     if (!lean_is_exclusive(c2_res)) {
         lean_object ** newhole = NULL;
-        lean_object * copied = lean_cctx_copy(c2_res, c2_hole, &newhole);
+        lean_object * copied = lean_cctx_copy_spine(c2_res, c2_hole, &newhole);
         c2_res = copied;
         c2_hole = newhole;
     }
