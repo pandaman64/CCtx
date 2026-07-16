@@ -1,14 +1,13 @@
 # CCtx
 
 First-class constructor contexts for [Lean 4](https://lean-lang.org/),
-implemented as a user library (Lean logical model + C FFI; no Lean runtime
-modifications). The design follows Leijen and Lorenzen's *Tail Recursion Modulo
-Context* (POPL 2023) and the hybrid approach used in [Koka](https://github.com/koka-lang/koka).
+implemented as a user library using C FFI. The design follows Leijen
+and Lorenzen's [*Tail Recursion Modulo Context*](https://dl.acm.org/doi/10.1145/3571233),
+which is implemented in [Koka](https://github.com/koka-lang/koka).
 
 ## Installation
 
-This repository pins Lean in [`lean-toolchain`](lean-toolchain)
-(`leanprover/lean4:v4.31.0`). Add CCtx to your `lakefile.toml`:
+Add CCtx to your `lakefile.toml`:
 
 ```toml
 [[require]]
@@ -29,7 +28,7 @@ Constructor contexts let you write tail-recursive builders that accumulate
 constructor applications instead of growing the call stack.
 
 ```lean
-def mapCtx (xs : List α) (f : α → β) : List β :=
+def map (xs : List α) (f : α → β) : List β :=
   let rec go : List α → Ctx (List β) → List β
     | [], acc =>
       -- `++.` fills the hole in O(1)
@@ -62,11 +61,11 @@ this model:
 ## Performance model
 
 At runtime, a non-empty constructor context is a **Minamide tuple**: a partially
-constructed value together with the location of its hole.
+constructed value together with the pointer to its hole.
 
 Contexts use a hybrid strategy:
 
-* When used **linearly**, applying or composing a context is constant-time via
+* When used **exclusively**, applying or composing a context is constant-time via
   an in-place update of the hole.
 * When a context is **reused**, the constructor path from the root to the hole
   is copied, then the copy is updated.
@@ -80,8 +79,6 @@ For best performance, thread contexts linearly, as with `Array`.
   inductive constructor application.
 * The hole type must have a boxed runtime representation (unboxed / scalar
   holes are unsupported).
-* Prefer the `cctx` elaborator; do not call low-level frame constructors by
-  hand.
 
 ## References
 
