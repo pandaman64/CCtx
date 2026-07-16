@@ -3,25 +3,15 @@ module
 public meta import CCtx.Basic
 public meta import Lean
 public meta import Lean.Compiler.LCNF.ToImpureType
+public meta import Lean.Compiler.LCNF.Util
 
 /-!
 Term elaborator for constructor-context syntax `cctx hole => body`.
 
-The hole binder must appear exactly once in `body`. The path from the root of
-`body` to the hole must be inductive constructor applications; sibling fields
-may be arbitrary terms (including unboxed scalars). The hole itself must have a
-boxed runtime representation.
-
-Before emitting `CCtx.internalMk`, the elaborator consults
-`Lean.Compiler.LCNF.getCtorLayout` so unboxed/scalar holes fail with the
-constructor name, source field index, and IR field info. Boxed holes pass their
-**object slot** (`CtorFieldInfo.object i`) as `holeIdx`, which may differ from
-the source field index when unboxed siblings are present. Each frame also
-receives a denotation `f` that matches that constructor application; the
-unchecked trust boundary of `internalMk` is that runtime and kernel agree on
-`f`. Prefer `cctx` over calling `internalMk` by hand.
-
-Elaborates to `CCtx.empty`, `CCtx.internalMk`, and `CCtx.compose`.
+Turns a constructor spine with one hole into composed one-frame contexts.
+Elaborates to `CCtx.empty`, `CCtx.internalMk`, and `CCtx.compose`. Prefer
+`cctx` over calling `internalMk` by hand: the elaborator is responsible for the
+checks that make that API safe.
 -/
 
 open Lean Meta Elab Term
@@ -29,6 +19,7 @@ open Lean.Compiler.LCNF
 
 meta section
 
+/-- Count free occurrences of `fvarId` (used for the exactly-once hole check). -/
 private partial def countFVar (fvarId : FVarId) (e : Expr) : Nat :=
   match e with
   | .fvar f => if f == fvarId then 1 else 0
@@ -62,13 +53,6 @@ private def getCCtxTypes (expectedType? : Option Expr) : TermElabM (Expr × Expr
       throwError "expected type{indentExpr expected}\nis not a constructor context `CCtx _ _`"
   return (α, β)
 
-/--
-`getCtorLayout` fills the LCNF cache when missing (same algorithm as after
-`compileDecls` on this toolchain).
--/
-private def ensureCtorLayout (ctorName : Name) : CoreM CtorLayout :=
-  getCtorLayout ctorName
-
 private def formatFieldInfo : CtorFieldInfo → MessageData
   | .object i ty => m!"boxed object slot {i} : {ty}"
   | .usize i => m!"usize slot {i}"
@@ -77,8 +61,10 @@ private def formatFieldInfo : CtorFieldInfo → MessageData
   | .void => m!"void"
 
 /--
-Require the hole source field to be a boxed object slot; return that slot index
-(`CtorFieldInfo.object i`) as a `UInt8` path index.
+Using `getCtorLayout`, require the hole field to be a boxed object slot and
+return that slot (`CtorFieldInfo.object i`) as the `UInt8` path index. This may
+differ from the source field index when unboxed siblings precede the hole.
+Unboxed / scalar / erased / void holes are rejected with IR field info.
 -/
 private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
     (holeFieldTy : Expr) : MetaM UInt8 := do
@@ -94,7 +80,11 @@ private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldIn
       Lean type:{indentExpr holeFieldTy}\n\
       only boxed holes are supported"
 
-/-- Frame denotation: `fun holeVal => Ctor(... holeVal ...)` at source `holeIdx`. -/
+/--
+Frame denotation `fun holeVal => Ctor ... holeVal ...` at source `holeIdx`.
+`internalMk`'s unchecked trust boundary is that runtime and kernel agree on this
+`f`; the elaborator builds it from the same constructor application as the frame.
+-/
 private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
     (holeFieldTy : Expr) : MetaM Expr := do
   withLocalDeclD `hole holeFieldTy fun holeVal => do
@@ -105,7 +95,15 @@ private def mkFrameDenotation (e : Expr) (ctor : ConstructorVal) (holeIdx : Nat)
 
 /--
 Peel a constructor spine from `e` down to `hole`, emitting `empty` /
-`internalMk` / `compose`. Sibling fields must not contain `hole`.
+`internalMk` / `compose`.
+
+Checks along the path:
+* every node is an inductive constructor application (siblings may be arbitrary,
+  including unboxed scalars);
+* the inductive is not a runtime-builtin type (`Nat`, `String`, `Array`, …),
+  which lacks the ordinary constructor object layout `internalMk` updates;
+* the hole lies in exactly one field;
+* that field is a boxed object slot (`objectHoleSlot`).
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   let e ← whnf e
@@ -113,6 +111,8 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let ty ← inferType hole
     mkAppOptM ``CCtx.empty #[some ty]
   else if let some (ctor, args) ← constructorApp? e then
+    if isRuntimeBuiltinType ctor.induct then
+      throwError "constructor `{ctor.name}` belongs to `{ctor.induct}`, which has builtin runtime support and is not a valid constructor-context frame"
     let fields := args.extract ctor.numParams args.size
     let mut holeIdx : Option Nat := none
     for i in [:fields.size] do
@@ -126,7 +126,10 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     let holeField := fields[idx]!
     let resultTy ← inferType e
     let holeFieldTy ← inferType holeField
-    let layout ← ensureCtorLayout ctor.name
+    let layout ← getCtorLayout ctor.name
+    unless idx < layout.fieldInfo.size do
+      throwError "internal error: field {idx} of `{ctor.name}` is out of range for LCNF layout\
+        (size {layout.fieldInfo.size})"
     let objSlot ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
     let inner ← buildCtxFromExpr hole holeField
     let f ← mkFrameDenotation e ctor idx holeFieldTy
@@ -144,14 +147,8 @@ syntax (name := CCtx.cctxTerm) "cctx " ident " => " term : term
 
 @[term_elab CCtx.cctxTerm]
 public def elabCCtxTerm : TermElab := fun stx expectedType? => do
-  -- stx is: cctx <ident> => <term>
-  --
-  -- Dot constructors (`.bin`) postpone until the expected type is known
-  -- (`tryPostponeIfNoneOrMVar`). If we elaborate the body while `α` is still
-  -- a metavariable (e.g. under `assertEq` before the expected argument assigns
-  -- the shared type), the body becomes a synthetic mvar that does not yet
-  -- contain the hole fvar, and the "exactly once" check spuriously fails.
-  -- Wait until the context result type is available before elaborating.
+  -- Wait for the result type so postponed body syntax (e.g. `.bin`) is
+  -- elaborated before checking occurrences of the hole.
   tryPostponeIfNoneOrMVar expectedType?
   let h := stx[1]
   let body := stx[3]
@@ -162,13 +159,15 @@ public def elabCCtxTerm : TermElab := fun stx expectedType? => do
   let β ← instantiateMVars β
   withLocalDeclD h.getId β fun hole => do
     let e ← elabTermEnsuringType body α
-    -- Resume any postponed subterms (e.g. nested `.bin`) while `hole` is in scope.
-    synthesizeSyntheticMVars (postpone := .yes)
+    -- Fully resolve postponed subterms (e.g. nested `.bin`, `by ...`) while
+    -- `hole` is in scope. Soft postponement would leave tactic metavariables
+    -- unsolved and let the hole-occurrence check miss later substitutions.
+    synthesizeSyntheticMVarsNoPostponing
     let e ← instantiateMVars e
+    -- The hole binder must appear exactly once in the elaborated body.
     let n := countFVar hole.fvarId! e
     unless n == 1 do
       throwErrorAt body
         "context hole `{h.getId}` must appear exactly once (appeared {n} time(s))"
     let result ← buildCtxFromExpr hole e
-    synthesizeSyntheticMVarsNoPostponing
     instantiateMVars result

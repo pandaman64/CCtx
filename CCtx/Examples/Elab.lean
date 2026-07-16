@@ -4,10 +4,6 @@ import CCtx
 
 /-!
 Elaborator failure diagnostics (`#guard_msgs`).
-
-Covers each `cctx` throw site: non-object LCNF fields, hole occurrence count,
-non-constructor paths (`if` / `match` / calls / lambdas), hole lost under constructors,
-and non-`CCtx` expected type.
 -/
 
 private inductive ScalarHole where
@@ -68,6 +64,30 @@ error: context hole `t` must appear exactly once (appeared 2 time(s))
 -/
 #guard_msgs in
 example : CCtx BinHole Nat := cctx t => BinHole.mk t t
+
+/--
+error: context hole `t` must appear exactly once (appeared 2 time(s))
+-/
+#guard_msgs in
+example : CCtx BinHole Nat := cctx t => BinHole.mk t (by exact t)
+
+/--
+error: hole occurs in more than one field of constructor `_private.CCtx.Examples.Elab.0.BinHole.mk`
+-/
+#guard_msgs in
+example : CCtx BinHole Nat := cctx t => (fun x => BinHole.mk x x) t
+
+/--
+error: constructor `Nat.succ` belongs to `Nat`, which has builtin runtime support and is not a valid constructor-context frame
+-/
+#guard_msgs in
+example : CCtx Nat Nat := cctx n => Nat.succ n
+
+/--
+error: constructor `Int.ofNat` belongs to `Int`, which has builtin runtime support and is not a valid constructor-context frame
+-/
+#guard_msgs in
+example : CCtx Int Nat := cctx n => Int.ofNat n
 
 /--
 error: path to hole must be constructor applications, got
