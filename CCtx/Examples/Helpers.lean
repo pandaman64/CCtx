@@ -28,4 +28,12 @@ public def assertEq {α} [BEq α] [ToString α] (label : String) (got expected :
   unless got == expected do
     throw <| IO.userError s!"FAIL {label}: got {got}, expected {expected}"
 
+/-- Snapshot of optional C-side path counters (`CCTX_STATS=1`). -/
+@[extern "lean_cctx_stats_snapshot"]
+public opaque statsSnapshot : Unit → String
+
+/-- Reset optional C-side path counters. -/
+@[extern "lean_cctx_stats_reset"]
+public opaque statsReset : IO Unit
+
 end CCtx.Examples.Helpers

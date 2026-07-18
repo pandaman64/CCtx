@@ -6,6 +6,7 @@ import CCtx.Examples.Mixed
 import CCtx.Examples.DList
 import CCtx.Examples.Share
 import CCtx.Examples.Elab
+import CCtx.Examples.PathShapes
 
 public def main : IO Unit := do
   CCtx.Examples.List.runTests
@@ -14,4 +15,5 @@ public def main : IO Unit := do
   CCtx.Examples.DList.runTests
   CCtx.Examples.Share.runTests
   CCtx.Examples.Elab.runTests
+  CCtx.Examples.PathShapes.runTests
   IO.println "all tests passed"

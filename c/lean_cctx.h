@@ -46,3 +46,11 @@ LEAN_EXPORT lean_object * lean_cctx_to_fun(lean_object * c, lean_object * x);
 /* Test helpers: bump res RC so the shared/copy path runs, without leaking. */
 LEAN_EXPORT lean_object * lean_cctx_test_share_apply(lean_object * c, lean_object * child);
 LEAN_EXPORT lean_object * lean_cctx_test_share_compose(lean_object * c1, lean_object * c2);
+
+/*
+ * Optional counters compiled in with `-DLEAN_CCTX_PATH_STATS=1`.
+ * Each call returns a Lean `String` snapshot and does not reset the counters.
+ */
+LEAN_EXPORT lean_object * lean_cctx_stats_snapshot(void);
+/* Reset instrumentation counters. Returns `IO Unit`. */
+LEAN_EXPORT lean_object * lean_cctx_stats_reset(lean_object * /*w*/);

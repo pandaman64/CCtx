@@ -61,14 +61,15 @@ this model:
 ## Performance model
 
 At runtime, a non-empty constructor context is a **Minamide tuple**: a partially
-constructed value together with the pointer to its hole.
+constructed value, a hole pointer, and a handle-owned path (deque of fixed-size
+circular chunks) used only when cloning a shared spine.
 
 Contexts use a hybrid strategy:
 
 * When used **exclusively**, applying or composing a context is constant-time via
-  an in-place update of the hole.
+  an in-place update of the hole (path concat is an append or O(1) splice).
 * When a context is **reused**, the constructor path from the root to the hole
-  is copied, then the copy is updated.
+  is copied using the handle path, then the copy is updated.
 
 For best performance, thread contexts linearly, as with `Array`.
 

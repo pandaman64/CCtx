@@ -1,2 +1,6 @@
 /.lake
 .clangd
+*.csv
+*.json.gz
+perf.data
+perf.data.old
