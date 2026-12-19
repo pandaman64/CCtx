@@ -47,8 +47,8 @@ theorem toFun_compose {α : Type u} {β : Type v} {γ : Type w}
 
 @[simp, grind =]
 theorem toFun_internalMk {α : Type u} {β : Type v}
-    (holeIdx : UInt8) (f : β → α) :
-    (internalMk holeIdx f).toFun = f := (rfl)
+    (holeIdx : UInt8) (spillDepth : UInt8) (f : β → α) :
+    (internalMk holeIdx spillDepth f).toFun = f := (rfl)
 
 @[simp, grind =]
 theorem toFun_internalTrivialMk {α : Type u} {β : Type v} (f : β → α) :

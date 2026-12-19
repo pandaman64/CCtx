@@ -12,6 +12,8 @@
  * path when |L|+|R| fits in one chunk; otherwise splices the rings in O(1).
  */
 #define LEAN_CCTX_PATH_CHUNK_SIZE 64
+/* Last object slot of a constructor that overflowed into spill objects. */
+#define LEAN_CCTX_SPILL_LINK_IDX ((uint8_t)(LEAN_MAX_CTOR_NUM_OBJS - 1))
 
 #ifndef LEAN_CCTX_PATH_STATS
 #define LEAN_CCTX_PATH_STATS 0
@@ -94,14 +96,18 @@ static void lean_cctx_stats_note_live(size_t delta, int add) {
  * constructor application; and each path index names the correct boxed object
  * slot along that path. For each frame, it emits a call to
  *
- *     CCtx.internalMk holeIdx (fun hole =>
+ *     CCtx.internalMk holeIdx spillDepth (fun hole =>
  *       Ty.constructor v1 ... vi hole w1 ... wj)
  *
- * where `holeIdx` is the hole's index among the constructor's boxed object
- * slots, not necessarily its source-field index. The distinction matters when
- * preceding fields are erased or stored unboxed. Only boxed holes are supported
- * because application updates the hole through a `lean_object **`; scalar holes
- * would require layout-dependent sizes and writes.
+ * where `holeIdx` is the hole's index among boxed object slots, not necessarily
+ * its source-field index. The distinction matters when preceding fields are
+ * erased or stored unboxed. If the constructor has more object fields than fit
+ * in one constructor object, Lean stores the extras in a chain of spill
+ * objects; `spillDepth` is the number of spill links to follow before
+ * `holeIdx`, or 0 when the hole lives on the constructor object itself. Only
+ * boxed holes are supported because application updates the hole through a
+ * `lean_object **`; scalar holes would require layout-dependent sizes and
+ * writes.
  *
  * Calling `internalMk` directly bypasses these checks. That can make the
  * native representation disagree with its Lean denotation, violate the
@@ -116,7 +122,9 @@ static void lean_cctx_stats_note_live(size_t delta, int add) {
  *
  * Path indices are stored on the external handle as a deque of fixed-size
  * circular chunks (`LEAN_CCTX_PATH_CHUNK_SIZE`), not in constructor padding.
- * Exclusive `acc ++ frame` appends a singleton without copying constructors.
+ * A spilled hole contributes one spill-link index per spill object, then the
+ * slot on the final spill object. Exclusive `acc ++ frame` appends those
+ * indices without copying constructors.
  * Shared apply/compose clones the path and shallow-copies the constructor spine
  * by iterating those indices.
  *
@@ -780,24 +788,56 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void) {
     return lean_box(0);
 }
 
-LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f) {
+static lean_cctx_path lean_cctx_path_frame(uint8_t hole_idx, uint8_t spill_depth) {
+    if (spill_depth == 0) return lean_cctx_path_singleton(hole_idx);
+    lean_cctx_path path =
+        lean_cctx_path_promote(lean_cctx_path_singleton(LEAN_CCTX_SPILL_LINK_IDX));
+    for (uint8_t d = 1; d < spill_depth; d++) {
+        path = lean_cctx_path_push_back(path, LEAN_CCTX_SPILL_LINK_IDX);
+    }
+    return lean_cctx_path_push_back(path, hole_idx);
+}
+
+/*
+ * Walk `spill_depth` spill links from `built`, then require boxed slot
+ * `hole_idx` to hold the sentinel. Returns that slot's address and whether
+ * every constructor on the walk is exclusive.
+ */
+static lean_object ** lean_cctx_find_hole(lean_object * built, uint8_t hole_idx,
+                                          uint8_t spill_depth, int * exclusive) {
+    lean_object * cur = built;
+    int excl = lean_is_exclusive(built);
+    for (uint8_t d = 0; d < spill_depth; d++) {
+        if (!lean_is_ctor(cur) || lean_ctor_num_objs(cur) <= LEAN_CCTX_SPILL_LINK_IDX) {
+            lean_internal_panic("lean_cctx: missing spill object on hole path");
+        }
+        cur = lean_ctor_get(cur, LEAN_CCTX_SPILL_LINK_IDX);
+        excl = excl && lean_is_exclusive(cur);
+    }
+    if (!lean_is_ctor(cur) || hole_idx >= lean_ctor_num_objs(cur) ||
+        lean_ctor_get(cur, hole_idx) != g_cctx_hole) {
+        lean_internal_panic("lean_cctx: hole_idx is not a boxed hole slot");
+    }
+    *exclusive = excl;
+    return lean_ctor_obj_cptr(cur) + hole_idx;
+}
+
+LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, uint8_t spill_depth, lean_object * f) {
     lean_cctx_require_init();
     lean_inc(g_cctx_hole);
     lean_object * built = lean_apply_1(f, g_cctx_hole);
     if (!lean_is_ctor(built)) {
         lean_internal_panic("lean_cctx: denotation did not return a constructor");
     }
-    unsigned n = lean_ctor_num_objs(built);
-    if (hole_idx >= n || lean_ctor_get(built, hole_idx) != g_cctx_hole) {
-        lean_internal_panic("lean_cctx: hole_idx is not a boxed hole slot");
+    int exclusive = 0;
+    lean_object ** hole = lean_cctx_find_hole(built, hole_idx, spill_depth, &exclusive);
+    lean_cctx_path path = lean_cctx_path_frame(hole_idx, spill_depth);
+    if (!exclusive) {
+        lean_object ** newhole = NULL;
+        built = lean_cctx_copy_spine(built, hole, path, &newhole);
+        hole = newhole;
     }
-    if (!lean_is_exclusive(built)) {
-        lean_object * copy = lean_cctx_copy_constructor(built);
-        lean_dec(built);
-        built = copy;
-    }
-    lean_object ** hole = lean_ctor_obj_cptr(built) + hole_idx;
-    return lean_cctx_mk_handle(built, hole, lean_cctx_path_singleton(hole_idx));
+    return lean_cctx_mk_handle(built, hole, path);
 }
 
 LEAN_EXPORT lean_object * lean_cctx_trivial_mk(lean_object * f) {

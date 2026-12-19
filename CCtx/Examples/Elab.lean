@@ -134,10 +134,11 @@ error: path to hole must be constructor applications, got
 #guard_msgs in
 example : CCtx (List Nat) (List Nat) := cctx xs => 1 :: elabFailMap xs
 
--- `if` desugars to `Decidable.rec` (not a constructor spine).
+-- `if` desugars to `Bool.rec` (not a constructor spine).
 /--
 error: path to hole must be constructor applications, got
-  Decidable.rec (fun h => (fun x => []) h) (fun h => (fun x => 1 :: xs) h) (instDecidableEqBool elabFailBool true)
+  Bool.rec (motive := fun x => x.Reflects (elabFailBool = true) → List Nat) (fun x => []) (fun x => 1 :: xs)
+    (decide (elabFailBool = true)) ⋯
 -/
 #guard_msgs in
 example : CCtx (List Nat) (List Nat) :=
@@ -191,7 +192,7 @@ example : CCtx (List Nat → List Nat) (List Nat) := cctx xs => (fun ys => xs)
 -- Outer hole captured inside another `cctx`.
 /--
 error: path to hole must be constructor applications, got
-  CCtx.internalMk 1 fun hole => xs :: hole
+  CCtx.internalMk 1 0 fun hole => xs :: hole
 -/
 #guard_msgs in
 example : CCtx (CCtx (List (List Nat)) (List (List Nat))) (List Nat) :=

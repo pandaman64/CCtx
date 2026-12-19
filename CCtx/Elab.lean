@@ -59,21 +59,33 @@ private def formatFieldInfo : CtorFieldInfo → MessageData
   | .scalar sz off ty => m!"scalar size={sz} offset={off} : {ty}"
   | .erased => m!"erased"
   | .void => m!"void"
+  | .spilled depth i ty => m!"spilled object slot depth={depth} index={i} : {ty}"
 
 /--
 Using `getCtorLayout`, require the hole field to be a boxed object slot and
-return that slot (`CtorFieldInfo.object i`) as the `UInt8` path index. This may
-differ from the source field index when unboxed siblings precede the hole.
-Unboxed / scalar / erased / void holes are rejected with IR field info.
+return `(slot, spillDepth)`. `spillDepth = 0` means the slot is on the
+constructor object (`CtorFieldInfo.object i`); otherwise the hole lives at
+`slot` of the spill object reached by following the spill link `spillDepth`
+times. The slot may differ from the source field index when unboxed siblings
+precede the hole. Unboxed / scalar / erased / void holes are rejected with IR
+field info.
 -/
 private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
-    (holeFieldTy : Expr) : MetaM UInt8 := do
+    (holeFieldTy : Expr) : MetaM (UInt8 × UInt8) := do
   match info with
   | .object i _ =>
     unless i < UInt8.size do
       throwError "context hole at field {holeIdx} of `{ctorName}` has boxed object slot {i},\
         which exceeds the maximum path index {UInt8.size - 1}"
-    return i.toUInt8
+    return (i.toUInt8, 0)
+  | .spilled depth i _ =>
+    unless depth > 0 && depth < UInt8.size do
+      throwError "context hole at field {holeIdx} of `{ctorName}` has spill depth {depth},\
+        which exceeds the maximum spill depth {UInt8.size - 1}"
+    unless i < UInt8.size do
+      throwError "context hole at field {holeIdx} of `{ctorName}` has spilled object slot {i},\
+        which exceeds the maximum path index {UInt8.size - 1}"
+    return (i.toUInt8, depth.toUInt8)
   | _ =>
     throwError "context hole at field {holeIdx} of `{ctorName}` is not a boxed object field\
       {indentD (formatFieldInfo info)}\n\
@@ -114,7 +126,8 @@ Checks along the path:
   which lacks the ordinary constructor object layout `internalMk` updates;
 * the hole lies in exactly one field;
 * that field is either the unique relevant field of a trivial impure structure
-  (`internalTrivialMk`) or a boxed object slot (`internalMk` / `objectHoleSlot`).
+  (`internalTrivialMk`) or a boxed object slot, including a slot stored in a
+  spill object (`internalMk` / `objectHoleSlot`).
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   let e ← whnf e
@@ -150,10 +163,11 @@ private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
     unless idx < layout.fieldInfo.size do
       throwError "internal error: field {idx} of `{ctor.name}` is out of range for LCNF layout\
         (size {layout.fieldInfo.size})"
-    let objSlot ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
+    let (objSlot, spillDepth) ← objectHoleSlot ctor.name idx layout.fieldInfo[idx]! holeFieldTy
     let holeIdxE := toExpr objSlot
+    let spillDepthE := toExpr spillDepth
     let frame ← mkAppOptM ``CCtx.internalMk
-      #[some resultTy, some holeFieldTy, some holeIdxE, some f]
+      #[some resultTy, some holeFieldTy, some holeIdxE, some spillDepthE, some f]
     mkFrameOrCompose frame inner
   else
     throwError "path to hole must be constructor applications, got{indentExpr e}"
