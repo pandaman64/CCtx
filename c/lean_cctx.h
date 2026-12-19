@@ -15,7 +15,8 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void);
  * Build a one-frame context (`CCtx.internalMk`). Consumes `f`.
  *
  * SAFETY: `f` must have the form `fun hole => Ctor ... hole ...`, where
- * `hole` occurs exactly once in boxed object slot `hole_idx`.
+ * `hole` occurs exactly once in boxed object slot `hole_idx` of the
+ * constructor, or of a spill object reached by following spill links.
  */
 LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f);
 

@@ -48,11 +48,14 @@
  *     CCtx.internalMk holeIdx (fun hole =>
  *       Ty.constructor v1 ... vi hole w1 ... wj)
  *
- * where `holeIdx` is the hole's index among the constructor's boxed object
- * slots, not necessarily its source-field index. The distinction matters when
- * preceding fields are erased or stored unboxed. Only boxed holes are
- * supported because application updates the hole through a `lean_object **`;
- * scalar holes would require layout-dependent sizes and writes.
+ * where `holeIdx` is the hole's index among boxed object slots, not necessarily
+ * its source-field index. The distinction matters when preceding fields are
+ * erased or stored unboxed. If the constructor has more object fields than fit
+ * in one constructor object, Lean stores the extras in a chain of spill
+ * objects; `holeIdx` is then the slot on the spill object that holds the hole.
+ * Only boxed holes are supported because application updates the hole through
+ * a `lean_object **`; scalar holes would require layout-dependent sizes and
+ * writes.
  *
  * Calling `internalMk` directly bypasses these checks. That can make the
  * native representation disagree with its Lean denotation, violate the
@@ -68,7 +71,9 @@
  * A hole pointer identifies the end of the spine, but not how to reach it
  * from `res`. Shared contexts therefore store a path index on every
  * constructor node of the spine. Each index names the boxed field that holds
- * the next spine node, or the final hole slot.
+ * the next spine node, or the final hole slot. Spill objects on the path to a
+ * spilled hole are ordinary constructor nodes and carry the same trailing
+ * path-index byte.
  *
  * A normal Lean constructor allocation has this shape:
  *
@@ -291,24 +296,70 @@ static lean_object * lean_cctx_copy_constructor(lean_object * o) {
     return c;
 }
 
+/* Last object slot of a constructor that overflowed into spill objects. */
+#define LEAN_CCTX_SPILL_LINK_IDX ((uint8_t)(LEAN_MAX_CTOR_NUM_OBJS - 1))
+
+static int lean_cctx_hole_at(lean_object * o, uint8_t hole_idx) {
+    return lean_is_ctor(o) && hole_idx < lean_ctor_num_objs(o) &&
+           lean_ctor_get(o, hole_idx) == g_cctx_hole;
+}
+
+/*
+ * Locate the object that holds the hole sentinel at `hole_idx`.
+ * If it is not a direct field of `built`, follow spill links. Writes the
+ * number of spill links followed into `*spill_depth`.
+ */
+static lean_object * lean_cctx_find_hole_obj(lean_object * built, uint8_t hole_idx,
+                                           unsigned * spill_depth) {
+    if (lean_cctx_hole_at(built, hole_idx)) {
+        *spill_depth = 0;
+        return built;
+    }
+    lean_object * cur = built;
+    unsigned depth = 0;
+    while (lean_is_ctor(cur) &&
+           lean_ctor_num_objs(cur) == LEAN_MAX_CTOR_NUM_OBJS) {
+        cur = lean_ctor_get(cur, LEAN_CCTX_SPILL_LINK_IDX);
+        depth++;
+        if (lean_cctx_hole_at(cur, hole_idx)) {
+            *spill_depth = depth;
+            return cur;
+        }
+    }
+    lean_internal_panic(
+        "lean_cctx: hole_idx is not a boxed hole slot "
+        "(unboxed/scalar holes are unsupported)");
+}
+
 /*
  * Turn the constructor returned by `f(sentinel)` into an exclusive spine
- * node: copy it with trailing path index `hole_idx`, then drop the temporary.
- * Consumes `built`. `hole_idx` must be the boxed object slot of the sentinel.
+ * node: copy it with a trailing path index, then drop the temporary.
+ * Consumes `built`. `hole_idx` must be the boxed object slot of the sentinel
+ * on the constructor, or on a spill object reached by following spill links.
+ * Each object on that spill path receives its own trailing path-index byte.
  */
 static lean_object * lean_cctx_adopt_frame(lean_object * built, uint8_t hole_idx) {
     if (!lean_is_ctor(built)) {
         lean_internal_panic("lean_cctx: denotation did not return a constructor");
     }
-    unsigned n = lean_ctor_num_objs(built);
-    if (hole_idx >= n || lean_ctor_get(built, hole_idx) != g_cctx_hole) {
-        lean_internal_panic(
-            "lean_cctx: hole_idx is not a boxed hole slot "
-            "(unboxed/scalar holes are unsupported)");
+    unsigned spill_depth = 0;
+    lean_object * hole_obj = lean_cctx_find_hole_obj(built, hole_idx, &spill_depth);
+    (void)hole_obj;
+    uint8_t root_idx = spill_depth == 0 ? hole_idx : LEAN_CCTX_SPILL_LINK_IDX;
+    lean_object * res = lean_cctx_copy_constructor_with_path_idx(built, root_idx);
+    lean_object * src = built;
+    lean_object * dst = res;
+    for (unsigned d = 0; d < spill_depth; d++) {
+        lean_object * src_spill = lean_ctor_get(src, LEAN_CCTX_SPILL_LINK_IDX);
+        uint8_t idx = (d + 1 == spill_depth) ? hole_idx : LEAN_CCTX_SPILL_LINK_IDX;
+        lean_object * dst_spill = lean_cctx_copy_constructor_with_path_idx(src_spill, idx);
+        lean_dec(lean_ctor_get(dst, LEAN_CCTX_SPILL_LINK_IDX));
+        lean_ctor_set(dst, LEAN_CCTX_SPILL_LINK_IDX, dst_spill);
+        src = src_spill;
+        dst = dst_spill;
     }
-    lean_object * res = lean_cctx_copy_constructor_with_path_idx(built, hole_idx);
     lean_dec(built);
-    lean_object ** hole = lean_ctor_obj_cptr(res) + hole_idx;
+    lean_object ** hole = lean_ctor_obj_cptr(dst) + hole_idx;
     return lean_cctx_mk_handle(res, hole);
 }
 
@@ -374,7 +425,8 @@ LEAN_EXPORT lean_object * lean_cctx_empty(void) {
  *
  * Applies `f` to the hole sentinel so Lean allocates the real constructor
  * layout (including unboxed scalar siblings), then adopts that constructor.
- * `hole_idx` must be the boxed object slot holding the sentinel.
+ * `hole_idx` must be the boxed object slot holding the sentinel, either on
+ * the constructor itself or on a spill object reached from it.
  */
 LEAN_EXPORT lean_object * lean_cctx_mk(uint8_t hole_idx, lean_object * f) {
     lean_cctx_require_init();

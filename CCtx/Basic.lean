@@ -107,7 +107,8 @@ def empty {α : Type u} : CCtx α α := ofFun id
 Unsafe low-level frame constructor used by the `cctx` elaborator.
 
 Do not call directly. `f` must construct exactly one constructor frame in
-which the hole occurs exactly once, at the boxed object slot `holeIdx`.
+which the hole occurs exactly once, at the boxed object slot `holeIdx` of the
+constructor or of a spill object reached by following spill links.
 Violating this invariant can cause memory unsafety in compiled code.
 -/
 @[extern "lean_cctx_mk"]

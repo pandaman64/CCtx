@@ -59,12 +59,15 @@ private def formatFieldInfo : CtorFieldInfo → MessageData
   | .scalar sz off ty => m!"scalar size={sz} offset={off} : {ty}"
   | .erased => m!"erased"
   | .void => m!"void"
+  | .spilled depth i ty => m!"spilled object slot depth={depth} index={i} : {ty}"
 
 /--
 Using `getCtorLayout`, require the hole field to be a boxed object slot and
-return that slot (`CtorFieldInfo.object i`) as the `UInt8` path index. This may
-differ from the source field index when unboxed siblings precede the hole.
-Unboxed / scalar / erased / void holes are rejected with IR field info.
+return that slot as the `UInt8` path index. For `CtorFieldInfo.object i` this is
+the slot on the constructor object. For `CtorFieldInfo.spilled depth i` this is
+the slot on the spill object; the runtime follows spill links to reach it.
+The slot may differ from the source field index when unboxed siblings precede
+the hole. Unboxed / scalar / erased / void holes are rejected with IR field info.
 -/
 private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldInfo)
     (holeFieldTy : Expr) : MetaM UInt8 := do
@@ -72,6 +75,13 @@ private def objectHoleSlot (ctorName : Name) (holeIdx : Nat) (info : CtorFieldIn
   | .object i _ =>
     unless i < UInt8.size do
       throwError "context hole at field {holeIdx} of `{ctorName}` has boxed object slot {i},\
+        which exceeds the maximum path index {UInt8.size - 1}"
+    return i.toUInt8
+  | .spilled depth i _ =>
+    unless depth > 0 do
+      throwError "internal error: spilled hole at field {holeIdx} of `{ctorName}` has depth 0"
+    unless i < UInt8.size do
+      throwError "context hole at field {holeIdx} of `{ctorName}` has spilled object slot {i},\
         which exceeds the maximum path index {UInt8.size - 1}"
     return i.toUInt8
   | _ =>
@@ -114,7 +124,8 @@ Checks along the path:
   which lacks the ordinary constructor object layout `internalMk` updates;
 * the hole lies in exactly one field;
 * that field is either the unique relevant field of a trivial impure structure
-  (`internalTrivialMk`) or a boxed object slot (`internalMk` / `objectHoleSlot`).
+  (`internalTrivialMk`) or a boxed object slot, including a slot stored in a
+  spill object (`internalMk` / `objectHoleSlot`).
 -/
 private partial def buildCtxFromExpr (hole : Expr) (e : Expr) : MetaM Expr := do
   let e ← whnf e
